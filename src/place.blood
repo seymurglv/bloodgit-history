@@ -1,0 +1,94 @@
+/// Where a repository stands among the others on the shelf: by stars, by its last month, in its language,
+/// and at its age.
+namespace bloodgit
+
+/// Place `rank` of `of`. Equals share the better place.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Rank { rank: u64, of: u64 }
+
+/// An older repository that had about as many stars at the same age.
+@derive(Copy, Eq, Show)
+pub struct Peer {
+    at: u64,
+    /// Its stars at that age, and a year after it.
+    then: u64,
+    later: u64,
+}
+
+/// Among fewer than this a place by age says nothing.
+priv const FEWEST_AGED: u64 = 10
+priv const MOST_PEERS: u64 = 5
+priv const YEAR: i64 = 365
+
+/// The place of `mine` among `all`, which holds it too.
+priv fn rank_of(all: [u64], mine: u64) -> Rank {
+    let better: u64 = 0
+    for n in all { if n > mine { better += 1 } }
+    Rank { rank: better + 1, of: all.len() }
+}
+
+pub fn rank_by_stars(entries: [Entry], at: u64) -> Rank {
+    rank_of([e.history.total() for e in entries], entries[at].history.total())
+}
+
+/// The place among those that share its language; `.None` without one.
+pub fn rank_in_language(entries: [Entry], at: u64) -> Option<Rank> {
+    if entries[at].language == "" { return .None }
+    let same: Vec<u64> = []
+    for e in entries { if e.language == entries[at].language { same.push(e.history.total()) } }
+    .Some(rank_of(same, entries[at].history.total()))
+}
+
+/// The place by forks among those whose activity was read; `.None` when this one's wasn't.
+pub fn rank_by_forks(entries: [Entry], at: u64) -> Option<Rank> {
+    let .Some(mine) = entries[at].pulse else { return .None }
+    let all: Vec<u64> = []
+    for e in entries { if e.pulse is .Some(p) { all.push(p.forks) } }
+    .Some(rank_of(all, mine.forks))
+}
+
+/// The place by the stars of the last `days`, and how many those are. Counted like [[ranking]], over the
+/// same days for everybody; `.None` when this one doesn't know them all.
+pub fn rank_by_gain(entries: [Entry], at: u64, days: i64) -> Option<(Rank, u64)> {
+    let (from, to) = period_of(entries, days)
+    if entries[at].known_until() < to { return .None }
+    let gains: Vec<u64> = []
+    for e in entries { if e.known_until() >= to { gains.push(e.history.gained(from, to)) } }
+    let mine = entries[at].history.gained(from, to)
+    .Some((rank_of(gains, mine), mine))
+}
+
+/// How many whole days there are since the first star; negative on the first day.
+priv fn age_of(e: Entry) -> i64 { std.num.min(e.known_until(), e.history.end()) - e.history.start() }
+
+/// Its stars `age` days after the first; `.None` when it isn't that old, or when older stars without a date
+/// would count as given on its first day.
+priv fn stars_at_age(e: Entry, age: i64) -> Option<u64> {
+    if age < 0 || age_of(e) < age || e.insight.undated > 0 { return .None }
+    .Some(e.history.by_end_of(e.history.start() + age))
+}
+
+/// The place among all that are at least as old, by the stars each had at this age, and that age in days.
+pub fn rank_at_age(entries: [Entry], at: u64) -> Option<(Rank, i64)> {
+    let age = age_of(entries[at])
+    let .Some(mine) = stars_at_age(entries[at], age) else { return .None }
+    let all: Vec<u64> = []
+    for e in entries { if stars_at_age(e, age) is .Some(stars) { all.push(stars) } }
+    if all.len() < FEWEST_AGED { .None } else { .Some((rank_of(all, mine), age)) }
+}
+
+/// The repositories at least a year older whose stars at this age were the closest, by ratio.
+pub fn peers(entries: [Entry], at: u64) -> Vec<Peer> {
+    let age = age_of(entries[at])
+    let .Some(mine) = stars_at_age(entries[at], age) else { return [] }
+    let near: Vec<(f64, Peer)> = []
+    if mine == 0 { return [] }
+    for i in 0..entries.len() {
+        if i == at { continue }
+        let (.Some(then), .Some(later)) = (stars_at_age(entries[i], age), stars_at_age(entries[i], age + YEAR)) else { continue }
+        if then == 0 { continue }
+        let ratio = std.num.max(then, mine).to_f64() / std.num.min(then, mine).to_f64()
+        near.insert_top_k((ratio, Peer { at: i, then, later }), MOST_PEERS, { a, b => a.0 < b.0 })
+    }
+    [p.1 for p in near]
+}

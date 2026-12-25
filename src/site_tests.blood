@@ -1,0 +1,277 @@
+/// The whole site, asked over HTTP without a socket.
+namespace bloodgit
+
+priv const TEMPLATE: str = "<title>{{title}}</title><i about=\"{{description}}\" at=\"{{url}}\" shown=\"{{image}}\"></i><main>{{chart}}</main><script type=\"application/json\">{{boot}}</script>"
+
+priv layer Busy: Courier { fn send(repo: Repo) fails { Error } { let _ = repo } }
+
+/// A machine where nothing moves: no time passes, and the disk is in memory.
+bundle Still = { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, Busy }
+
+/// Asks a small site. It holds `a/one`, once called `a/old`; `b/two`, whose release and description are
+/// out to break the page; and `c/undated`, most of whose stars are older than GitHub's dates. Anything
+/// else is said to be read right now.
+priv fn ask(req: http.TestReq) -> http.TestRes needs { Courier, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Error, BadFont, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("web")?
+    std.sys.write_text("web/app.js", "let a = 1")?
+    std.sys.write_text("secret.txt", "secret")?
+    let lib = library()
+    // A month old, so that its first day can be a jump.
+    let launch: Vec<u64> = [if i == 0 { 400 } else { 0 } for i in 0..30]
+    let undated: Vec<u64> = [if i == 0 { 5000 } else { 2 } for i in 0..40]
+    for r in [
+        Record { repo: "a/one", fetched: 0, count: 60, start: 20000, daily: [10, 20, 30], aliases: ["a/old"], language: "Blood", homepage: "one.dev", topics: ["cli", "web"], license: "MIT" },
+        Record { repo: "b/two", description: "</script><b>\"&'", fetched: 0, count: 400, start: 20001, daily: launch, releases: [Release { tag: "v1</text><b>", day: 20001, pre: false }] },
+        Record { repo: "c/undated", fetched: 0, count: 5078, start: ALL_DATED_FROM - 100, daily: undated },
+    ] { lib.shelf.put(Entry.from_record(r)?) }
+    let shared = std.sync.Shared.new_mutex(move lib)
+    defer std.sync.Shared.release_mutex(move shared)
+    let fonts = Fonts { title: Font.parse(tiny_font())?, text: Font.parse(tiny_font())?, bold: Font.parse(tiny_font())? }
+    let assets = Assets { web: "web", template: Template.parse(TEMPLATE), fonts, origin: "https://site.test" }
+    provide { Site(shared, assets) } { http.call_req(req) }
+}
+
+/// The status and the body of `GET target`.
+priv fn get(target: str) -> (u16, str) needs { Courier, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Error, BadFont, std.sys.IoError, std.Malformed } {
+    let answer = ask(http.TestReq.get(target))?
+    (answer.status, answer.body_text()?)
+}
+
+test "every page answers with its own title and address" {
+    provide { Still } {
+        for (path, title) in [
+            ("/", "BloodGit History: the star history of any GitHub repository"), ("/top", "Top repositories · BloodGit History"),
+            ("/random", "Random repository · BloodGit History"), ("/compare", "Compare · BloodGit History"),
+            ("/race", "Race · BloodGit History"), ("/map", "Map · BloodGit History"), ("/a/one", "a/one star history · BloodGit History"),
+        ] {
+            let (status, html) = get(path)?
+            assert status == 200
+            assert html.contains("<title>$title</title>")
+            assert html.contains("at=\"https://site.test$path\"")
+        }
+    }
+}
+
+test "a link gets a poster for one repository and for several" {
+    provide { Still } {
+        for target in ["/a/one.png", "/-/poster.png?repos=a/one,b/two"] {
+            let answer = ask(http.TestReq.get(target))?
+            assert answer.status == 200 && answer.header("Content-Type") == .Some("image/png")
+            // Its size stands behind the signature and the name of the first chunk.
+            assert answer.body[1..4] == [0x50, 0x4e, 0x47] && answer.body[16..24] == [0, 0, 4, 176, 0, 0, 2, 118]
+        }
+        assert get("/c/three.png")?.0 == 202
+        assert get("/-/poster.png")?.0 == 400
+    }
+}
+
+test "a repository's page carries its chart, its numbers and its picture" {
+    provide { Still } {
+        let (_, html) = get("/A/One")?
+        assert html.contains("60 stars in 3 days. Half of them came in 1 day.")
+        assert html.contains("<path class=\"line s1\"")
+        assert html.contains("shown=\"https://site.test/A/One.png\"")
+        assert html.contains("{\"repo/A/One\":{\"repo\":\"a/one\"")
+    }
+}
+
+test "a page says nothing about half of the stars when most have no date" {
+    provide { Still } { assert get("/c/undated")?.1.contains("about=\"5,078 stars in 40 days. \"") }
+}
+
+test "nothing a repository says can leave its place in the page" {
+    provide { Still } {
+        let (_, html) = get("/b/two")?
+        assert !html.contains("<b>")
+        assert html.contains("&lt;/script&gt;&lt;b&gt;&quot;&amp;&#39;")
+        assert html.contains("\\u003c/script>\\u003cb>")
+        let (_, svg) = get("/b/two.svg")?
+        assert !svg.contains("<b>")
+        assert svg.contains("v1&lt;/text&gt;&lt;b&gt;")
+    }
+}
+
+test "names that aren't names are refused before anything is done with them" {
+    provide { Still } {
+        for path in ["/a/b%2Fc", "/-/x", "/a/%3Cb%3E", "/a/..%2f", "/a b/c", "/%E0%A4%A/x"] {
+            let (status, body) = get(path.replace(" ", "%20"))?
+            assert status == 400 || status == 404
+            assert !body.contains("<b>")
+        }
+        assert get("/-/api/repo/a/%3Cb%3E")? == (400, "{\"error\":\"bad_name\",\"message\":\"That is not a repository name. Write it as owner/name.\",\"repo\":\"\"}")
+    }
+}
+
+test "the numbers of a repository" {
+    provide { Still } {
+        let (status, json) = get("/-/api/repo/a/old")?
+        assert status == 200
+        let a = std.json.decode<RepoAnswer>(json)?
+        assert (a.repo, a.start, a.as_of) == ("a/one", 20000, 20002)
+        assert (a.total, a.half_days) == (60, 1)
+        assert a.daily == [10, 20, 30]
+        assert (a.best.day, a.best.stars) == (20002, 30)
+    }
+}
+
+test "a release link holds a tag no URL could" {
+    provide { Still } {
+        let (_, json) = get("/-/api/repo/b/two")?
+        assert json.contains("https://github.com/b/two/releases/tag/v1%3C%2Ftext%3E%3Cb%3E")
+    }
+}
+
+test "a comparison keeps the order asked and says who overtook whom" {
+    provide { Still } {
+        let (status, json) = get("/-/api/compare?repos=b/two,a/one,B/Two")?
+        assert status == 200
+        let all = std.json.decode<CompareAnswer>(json)?
+        assert [r.repo.clone() for r in all.repos] == ["b/two", "a/one"]
+        assert all.overtakes.len() == 0
+    }
+}
+
+test "a question the site can't answer is refused with the reason" {
+    provide { Still } {
+        for (path, reason) in [
+            ("/-/api/compare", "Name at least one repository: repos=owner/name."),
+            ("/-/api/compare?repos=a/1,a/2,a/3,a/4,a/5,a/6", "At most 5 repositories fit on one chart."),
+            ("/-/api/top?by=size", "by must be one of: stars, gained, day."),
+            ("/-/api/eras?most=51", "most must be a whole number from 1 to 50."),
+            ("/-/api/top?by=gained&days=0", "days must be a whole number from 1 to 3650."),
+            ("/-/chart.svg?repos=a/one&w=99999999999999999999", "w must be a whole number from 240 to 4000."),
+            ("/-/chart.svg?repos=a/one&scale=%3Cb%3E", "scale must be one of: linear, log."),
+        ] {
+            let (status, json) = get(path)?
+            assert status == 400
+            assert json == "{\"error\":\"bad_query\",\"message\":\"$reason\",\"repo\":\"\"}"
+        }
+    }
+}
+
+test "a repository that isn't there yet is being read" {
+    provide { Still } {
+        let (status, json) = get("/-/api/compare?repos=a/one,c/new")?
+        assert status == 202
+        assert json == "{\"error\":\"pending\",\"message\":\"Waiting to read the history from GitHub.\",\"repo\":\"c/new\"}"
+        assert get("/c/new")?.0 == 200
+        let (picture, svg) = get("/c/new.svg")?
+        assert picture == 200
+        assert svg.contains("Waiting to read the history from GitHub.")
+    }
+}
+
+test "a drawing says how long it took, and pictures may be kept" {
+    provide { Still } {
+        let answer = ask(http.TestReq.get("/-/chart.svg?repos=a/one,b/two&align=start&scale=log&theme=dark"))?
+        assert answer.status == 200
+        assert answer.header("Content-Type") is .Some(kind) && kind == "image/svg+xml; charset=utf-8"
+        assert answer.header("Server-Timing") is .Some(took) && took.starts_with("draw;dur=")
+        assert answer.header("Cache-Control") is .Some(keep) && keep == "public, max-age=300"
+        assert answer.header("Content-Security-Policy") is .Some(_)
+    }
+}
+
+test "files come from the interface's folder and nowhere else" {
+    provide { Still } {
+        assert get("/-/web/app.js")? == (200, "let a = 1")
+        for path in ["/-/web/../secret.txt", "/-/web/%2e%2e/secret.txt", "/-/web/..%2fsecret.txt", "/-/web//secret.txt", "/-/web/nope.js", "/-/web/"] {
+            let (status, body) = get(path)?
+            assert status >= 400
+            assert !body.contains("secret")
+        }
+    }
+}
+
+test "a slash at the end of an address leads to the address without it" {
+    provide { Still } {
+        for (path, right) in [("/top/", "/top"), ("/a/one/", "/a/one"), ("/compare/?repos=a/one,b/two", "/compare?repos=a/one,b/two"), ("/-/api/top/", "/-/api/top")] {
+            let answer = ask(http.TestReq.get(path))?
+            assert answer.status == 308
+            assert answer.header("Location") == .Some(right.clone())
+        }
+        for path in ["//evil.test/", "/\\evil.test/", "/%5Cevil.test/", "/a/b//"] {
+            let answer = ask(http.TestReq.get(path))?
+            assert answer.header("Location") == .None
+        }
+    }
+}
+
+test "a shared comparison says whom it compares" {
+    provide { Still } {
+        let (_, html) = get("/compare?repos=a/one,b/two")?
+        assert html.contains("<title>Compare: one, two · BloodGit History</title>")
+        assert html.contains("at=\"https://site.test/compare?repos=a/one,b/two\"")
+        assert html.contains("shown=\"https://site.test/-/poster.png?repos=a/one,b/two\"")
+        assert get("/race?repos=a/one,b/One")?.1.contains("<title>Race: a/one, b/One · BloodGit History</title>")
+        let (status, odd) = get("/race?repos=%22%3E%3Cb%3E")?
+        assert status == 200
+        assert odd.contains("<title>Race · BloodGit History</title>") && !odd.contains("<b>")
+    }
+}
+
+test "a repository comes with what its owner says about it, and with nulls for what isn't there" {
+    provide { Still } {
+        assert get("/-/api/repo/a/one")?.1.contains("\"language\":\"Blood\",\"topics\":[\"cli\",\"web\"],\"license\":\"MIT\",\"homepage\":\"http://one.dev\"")
+        assert get("/-/api/repo/b/two")?.1.contains("\"topics\":[],\"license\":null,\"homepage\":null")
+    }
+}
+
+test "a search finds names by a part of them" {
+    provide { Still } {
+        assert get("/-/api/find?q=ON")? == (200, "{\"items\":[{\"repo\":\"a/one\",\"description\":\"\",\"language\":\"Blood\",\"stars\":60}]}")
+        assert get("/-/api/find")? == (200, "{\"items\":[]}")
+    }
+}
+
+test "an address that leads nowhere gets the page all the same" {
+    provide { Still } {
+        for path in ["/x", "/no/such/page", "/a/b/c?d"] {
+            let (status, html) = get(path)?
+            assert status == 404
+            assert html.contains("<title>Nothing here · BloodGit History</title>")
+        }
+    }
+}
+
+test "programs and other methods get a plain refusal" {
+    provide { Still } {
+        assert ask(http.TestReq.post("/top"))?.status == 405
+        assert ask(http.TestReq.head("/top"))?.status == 200
+        assert get("/-/api/nothing")? == (404, "Not Found\n")
+    }
+}
+
+test "a place names everybody it was compared with" {
+    provide { Still } {
+        let (status, body) = get("/-/api/place/a/old")?
+        assert status == 200
+        assert body.contains("\"tracked\":3,\"stars\":{\"rank\":3,\"of\":3}")
+        assert body.contains("\"language\":{\"name\":\"Blood\",\"rank\":1,\"of\":1},\"age\":null,\"peers\":[]")
+        assert get("/-/api/place/a/nobody")?.0 == 202
+    }
+}
+
+test "the page may start WebAssembly" {
+    provide { Still } {
+        let page = ask(http.TestReq.get("/"))?
+        assert page.header("Content-Security-Policy") is .Some(policy) && policy.contains("script-src 'self' 'wasm-unsafe-eval';")
+    }
+}
+
+test "a ranking keeps to the language it is asked for" {
+    provide { Still } {
+        let (status, body) = get("/-/api/top?by=stars&language=Blood")?
+        assert status == 200 && body.contains("\"tracked\":1") && body.contains("a/one") && !body.contains("b/two")
+        assert get("/-/api/top?language=C%2B%2B")?.0 == 400
+        assert get("/-/api/languages")?.1.contains("[{\"language\":\"Blood\",\"repos\":1,\"stars\":60,")
+    }
+}
+
+test "the map gets everybody, the one with the most stars first" {
+    provide { Still } {
+        let (status, body) = get("/-/api/field")?
+        assert status == 200
+        assert body.contains("\"tracked\":3,") && body.contains("\"repos\":[{\"repo\":\"c/undated\",\"language\":\"\",\"from\":0,")
+    }
+}

@@ -1,0 +1,27 @@
+namespace bloodgit
+
+test "ink runs under the line and leaves room for words" {
+    let h = History.from_daily(20000, [100 for _ in 0..200])?
+    let p = Plot.fit([h.clone()], Look {}, 0.0, 400.0, 0.0, 200.0)
+    let words = Space { left: 260.0, top: 120.0, right: 340.0, bottom: 150.0 }
+    let (open, quiet) = (flood(p, h, .Dark, 4.0, 2.0, []), flood(p, h, .Dark, 4.0, 2.0, [words]))
+    assert (open.wide, open.high) == (200, 100)
+    let (all, around): (f32, f32) = (0.0, 0.0)
+    for i in 0..open.ink.len() {
+        let (x, y) = ((i % 200).to_f64() * 2.0 + 1.0, (i / 200).to_f64() * 2.0 + 1.0)
+        if y < p.y_at(h, x) { assert open.ink[i] == 0.0 }
+        assert open.ink[i] >= 0.0 && open.ink[i] <= 1.0 && quiet.ink[i] <= open.ink[i]
+        if x > words.left && x < words.right && y > words.top && y < words.bottom { assert quiet.ink[i] <= open.ink[i] * 0.17 }
+        all += open.ink[i]
+    }
+    assert all > 500.0
+}
+
+test "the first shade of ink is the ground" {
+    for theme in [Theme.Dark, .Light] {
+        let paints = shades(colors(theme), theme)
+        assert paints.len() == SHADES * 3
+        let ground = rgb_of(colors(theme).bg)
+        for i in 0..3 { assert paints[i].to_i64() == ground[i] }
+    }
+}

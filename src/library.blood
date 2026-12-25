@@ -1,0 +1,164 @@
+/// The shelf, and the reading that goes on to fill it. The server answers from what is on the shelf
+/// and never waits for GitHub; a reader in the background does.
+namespace bloodgit
+
+/// An entry older than this is read again when somebody asks for it. Seconds.
+priv const FRESH: i64 = 6 * 3600
+/// An entry older than this is read again though nobody asks for it.
+priv const DAILY: i64 = 20 * 3600
+/// How long an answer of "no such repository" is believed, and how long other failures are left alone.
+priv const MISSING_FOR: i64 = 600
+priv const FAILED_FOR: i64 = 30
+/// How long GitHub is left alone after a refusal that doesn't say when to come back: a minute, as it
+/// asks. And the longest it is left alone whatever it says: its limits start anew every hour.
+priv const PAUSE: i64 = 60
+priv const LONGEST_PAUSE: i64 = 3600
+
+/// Takes the names of repositories to read from GitHub.
+pub service Courier { fn send(repo: Repo) fails { Error } }
+
+/// Hands the names to the reader. The queue is short, so a crowd can't make it grow.
+pub layer Queue(wanted: std.sync.Channel<Repo>): Courier {
+    fn send(repo: Repo) fails { Error } {
+        if wanted.try_send(repo.clone()) is .Err(_) { fail .Busy }
+    }
+}
+
+/// For a server without GitHub: what isn't on the shelf isn't here.
+pub layer Offline: Courier { fn send(repo: Repo) fails { Error } { let _ = repo; fail .Offline } }
+
+/// A repository that was sent for.
+priv enum Errand {
+    /// Waiting for its turn, or being read.
+    Reading { done: u64, pages: u64 },
+    /// Went wrong, and isn't tried again before `until`.
+    Failed { error: Error, until: i64 },
+}
+
+pub struct Library {
+    shelf: Shelf,
+    /// Whether GitHub is asked with a token.
+    priv has_token: bool,
+    priv errands: std.SecureMap<str, Errand>,
+    /// GitHub wants no requests until this moment.
+    priv paused_until: i64,
+    priv drawings: std.SecureMap<str, Vec<u8>>,
+}
+
+/// An empty library, without a token as long as [[Library.change_token]] doesn't say otherwise.
+pub fn Library.new() -> Library needs { std.sys.Random } fails { std.sys.IoError } {
+    Library { shelf: Shelf.new()?, has_token: false, errands: std.SecureMap.new()?, paused_until: 0, drawings: std.SecureMap.new()? }
+}
+
+/// Sends for a repository unless somebody already did, and says why it can't be shown yet.
+priv fn Library.send_for(mut lib: Library, repo: Repo, now: i64) -> Error needs { Courier } {
+    if lib.errands.get_view_str(repo.key()) is .Some(errand) {
+        match errand {
+            .Reading { done, pages } => return .Pending { done, pages },
+            .Failed { error, until } if now < until => return error.clone(),
+            .Failed { .. } => {}
+        }
+    }
+    if now < lib.paused_until { return .Refused { until: lib.paused_until } }
+    try { Courier.send(repo)? } catch { error => return error }
+    lib.errands.insert(repo.key(), .Reading { done: 0, pages: 0 })
+    .Pending { done: 0, pages: 0 }
+}
+
+/// Most drawings to keep, some 60 KB each.
+priv const DRAWINGS: u64 = 400
+
+/// A drawing is as good as the numbers it was made from.
+priv fn drawing_key(e: Entry, kind: str) -> str { "$kind ${e.fetched} ${e.repo.key()}" }
+
+/// The drawing `kind` of the repository at `at`, if it was made before. Letting ink run takes far longer than
+/// everything else the site does.
+pub fn Library.drawing(lib: Library, at: u64, kind: str) -> Option<Vec<u8>> {
+    lib.drawings.get_cloned_str(drawing_key(lib.shelf.entries()[at], kind))
+}
+
+/// Keeps a drawing for the next visitors. When there are too many, all go, and are drawn again as they are asked for.
+pub fn Library.keep_drawing(mut lib: Library, at: u64, kind: str, file: [u8]) {
+    if lib.drawings.len() >= DRAWINGS { lib.drawings.clear() }
+    lib.drawings.insert(drawing_key(lib.shelf.entries()[at], kind), file.to_vec())
+}
+
+/// Where a repository stands on the shelf. One that isn't there is sent for; one that has grown old
+/// is served as it is and sent for as well, unless it was read with a token and there is none now: then the
+/// new reading would know less.
+pub fn Library.get(mut lib: Library, repo: Repo, now: i64) -> u64 needs { Courier } fails { Error } {
+    let .Some(at) = lib.shelf.find(repo) else { fail lib.send_for(repo, now) }
+    lib.shelf.touch(at, now)
+    let e = lib.shelf.entries()[at]
+    if now - e.fetched > FRESH && (lib.has_token || e.is_bare()) {
+        let name = e.repo.clone()
+        let _ = lib.send_for(name, now)
+    }
+    at
+}
+
+/// Goes on with another token, or without one. What went wrong before says nothing about it, and what was read
+/// without a token is read anew with one.
+pub fn Library.change_token(mut lib: Library, has_token: bool) {
+    lib.has_token = has_token
+    lib.paused_until = 0
+    lib.errands.retain({ _, errand => !(errand is .Failed { .. }) })
+    if !has_token { return }
+    for repo in [e.repo.clone() for e in lib.shelf.entries() if e.is_bare()] { lib.shelf.remove(repo) }
+}
+
+/// The entry to read again though nobody asks for it: the one GitHub was asked about longest ago, unless
+/// even that was within a day.
+pub fn Library.oldest(lib: Library, now: i64) -> Option<Repo> {
+    let found: Option<Repo> = .None
+    let since = now - DAILY
+    for e in lib.shelf.entries() {
+        if e.tried < since {
+            since = e.tried
+            found = .Some(e.repo.clone())
+        }
+    }
+    found
+}
+
+/// Until when GitHub must be left alone, if it must. The errand is dropped then: whoever asks for the
+/// repository again hears why, and nobody waits in vain.
+pub fn Library.call_off(mut lib: Library, repo: Repo, now: i64) -> Option<i64> {
+    if now >= lib.paused_until { return .None }
+    let _ = lib.errands.remove(repo.key())
+    .Some(lib.paused_until)
+}
+
+/// Notes how far the reading of a repository is.
+pub fn Library.note(mut lib: Library, repo: Repo, done: u64, pages: u64) {
+    lib.errands.insert(repo.key(), .Reading { done, pages })
+}
+
+/// The same from a reading that doesn't hold the library.
+priv fn note_progress(library: std.sync.Shared<std.sync.Mutex<Library>>, repo: Repo, done: u64, pages: u64) {
+    library.with_mutex({ mut lib => lib.note(repo, done, pages) })
+}
+
+/// Ends an errand with an entry for the shelf. If `repo` has a new name, the entry under the old one
+/// leaves. Returns the repository that had to leave a full shelf.
+pub fn Library.bring(mut lib: Library, repo: Repo, move entry: Entry) -> Option<Repo> {
+    let _ = lib.errands.remove(repo.key())
+    if entry.repo.key() != repo.key() { lib.shelf.remove(repo) }
+    lib.shelf.put(move entry)
+    lib.shelf.shed(SHELF_SIZE)
+}
+
+/// Ends an errand that failed, and remembers why for a while.
+pub fn Library.give_up(mut lib: Library, repo: Repo, move error: Error, now: i64) {
+    lib.shelf.note_try(repo, now)
+    if error is .Refused { until } {
+        lib.paused_until = std.num.max(lib.paused_until, if until > now { std.num.min(until, now + LONGEST_PAUSE) } else { now + PAUSE })
+        error = .Refused { until: lib.paused_until }
+    }
+    // Deleted or made private: then it isn't ours to show any more.
+    if error == .NotFound { lib.shelf.remove(repo) }
+    // Failures are forgotten in time, so a stream of made-up names can't fill the memory.
+    lib.errands.retain({ _, errand => !(errand is .Failed { until, .. } && until < now) })
+    let wait = if error == .NotFound { MISSING_FOR } else { FAILED_FOR }
+    lib.errands.insert(repo.key(), .Failed { error, until: now + wait })
+}

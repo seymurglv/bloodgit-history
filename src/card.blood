@@ -1,0 +1,111 @@
+/// The picture for a README: one repository's chart as a complete image, with its name, its total and
+/// notes on its biggest jumps.
+namespace bloodgit
+
+priv const WIDTH: u64 = 800
+priv const HEIGHT: u64 = 360
+priv const EDGE: u64 = 24
+
+/// A row of a note, `down` pixels under the top of its space.
+priv fn put_note_row(mut out: std.bytes.Bytes, n: Note, down: f64, size: u64, ink: str, text: str) {
+    let (anchor, x) = if n.to_left { ("end", n.space.right) } else { ("start", n.space.left) }
+    out.push_str("<text class=\"note\" text-anchor=\"$anchor\" style=\"font-size:${size}px;fill:$ink\" x=\"")
+    put(mut out, x)
+    out.push_str("\" y=\"")
+    put(mut out, n.space.top + down)
+    out.push_str("\">${escape(text)}</text>")
+}
+
+/// The pole of a note, on a ground of its own so that it shows on the ink.
+priv fn put_pole(mut out: std.bytes.Bytes, pole: Space, c: Colors) {
+    for (ink, width) in [(c.bg.clone(), 5u64), (c.mute.clone(), 1)] {
+        out.push_str("<path stroke=\"$ink\" stroke-width=\"$width\" d=\"M")
+        put(mut out, pole.left + 1.0)
+        out.push_byte(' ')
+        put(mut out, pole.top)
+        out.push_byte('V')
+        put(mut out, pole.bottom)
+        out.push_str("\"/>")
+    }
+}
+
+/// Words as shapes, because a picture on another site has no fonts of its own.
+priv fn put_words(mut out: std.bytes.Bytes, font: Font, text: str, x: f64, y: f64, size: f64, ink: str) {
+    out.push_str("<path fill=\"$ink\" d=\"")
+    let at = x
+    for place in places_of(text) {
+        let letter = font.letter(place)
+        for line in letter.outline {
+            for i in 0..line.len() {
+                out.push_byte(if i == 0 { 'M' } else { 'L' })
+                put(mut out, at + line[i].0 * size)
+                out.push_byte(' ')
+                put(mut out, y - line[i].1 * size)
+            }
+            out.push_byte('Z')
+        }
+        at += letter.advance * size
+    }
+    out.push_str("\"/>")
+}
+
+/// The ink under the line, as a picture in the picture.
+priv fn put_flood(mut out: std.bytes.Bytes, p: Plot, h: History, theme: Theme, quiet: [Space]) {
+    let f = flood(p, h, theme, 4.4, 2.0, quiet)
+    out.push_str("<image preserveAspectRatio=\"none\" x=\"")
+    put(mut out, p.left)
+    out.push_str("\" y=\"")
+    put(mut out, p.top)
+    out.push_str("\" width=\"")
+    put(mut out, f.wide.to_f64() * f.size)
+    out.push_str("\" height=\"")
+    put(mut out, f.high.to_f64() * f.size)
+    out.push_str("\" href=\"data:image/png;base64,")
+    out.push_str(std.enc.base64_str(f.png(colors(theme), theme), std.enc.Base64.Standard))
+    out.push_str("\"/>")
+}
+
+/// Opens a card: the background, the styles, and `title` in the corner, as large as fits.
+priv fn open_card(title: str, label: str, c: Colors, font: Font, room: f64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(32768)
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 $WIDTH $HEIGHT\" width=\"$WIDTH\" height=\"$HEIGHT\" role=\"img\" aria-label=\"${escape(label)}\">")
+    put_style(mut out, c, 12)
+    out.push_str("<style>.note,.tick{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}.note{stroke:${c.bg};stroke-width:4;stroke-linejoin:round;paint-order:stroke}</style>")
+    out.push_str("<rect width=\"$WIDTH\" height=\"$HEIGHT\" fill=\"${c.bg}\"/>")
+    let size = std.f64.min(22.0, room / font.width(title, 1.0))
+    put_words(mut out, font, title, EDGE.to_f64(), 42.0, size, c.ink)
+    out
+}
+
+/// The card of a repository.
+pub fn card(e: Entry, theme: Theme, font: Font) -> str {
+    let c = colors(theme)
+    let h = e.history
+    let (width, edge) = (WIDTH.to_f64(), EDGE.to_f64())
+    let total = plural(h.total(), "star")
+    let name = e.repo.to_str()
+    let out = open_card(name, "Star history of $name: $total", c, font, width - 3.0 * edge - font.width(total, 22.0))
+    put_words(mut out, font, total, width - edge - font.width(total, 22.0), 42.0, 22.0, c.ink)
+    let p = Plot.fit([h.clone()], Look {}, 60.0, width - edge, 70.0, HEIGHT.to_f64() - 40.0)
+    let placed = notes(p, h, e.insight.jumps, 1.0)
+    put_flood(mut out, p, h, theme, [n.space for n in placed])
+    put_grid(mut out, p)
+    put_days(mut out, p, width, false)
+    // The poles lie under the line, so none hides the jump it leads to.
+    for n in placed { if n.pole is .Some(pole) { put_pole(mut out, pole, c) } }
+    put_lines(mut out, p, [h.clone()], e.insight.jumps)
+    for n in placed {
+        put_note_row(mut out, n, 14.0, 13, c.ink, n.title)
+        put_note_row(mut out, n, 30.0, 11, c.mute, n.detail)
+    }
+    out.push_str("</svg>")
+    text_of(move out)
+}
+
+/// A card that says why there is no chart.
+pub fn message_card(title: str, text: str, theme: Theme, font: Font) -> str {
+    let c = colors(theme)
+    let out = open_card(title, "$title: $text", c, font, (WIDTH - 2 * EDGE).to_f64())
+    out.push_str("<text class=\"tick\" x=\"$EDGE\" y=\"68\">${escape(text)}</text></svg>")
+    text_of(move out)
+}

@@ -1,0 +1,59 @@
+/// The time machine: who led the ranking by stars at the end of every month.
+namespace bloodgit
+
+/// A repository that was among the first at some moment, and its stars at every moment since it had any.
+@derive(Eq, Show)
+pub struct Climber {
+    at: u64,
+    /// The first of the days with a star, by its number in the list of days.
+    from: u64,
+    stars: Vec<u64>,
+}
+
+/// The last days of the months from December 2012, when GitHub's dates begin, and then `until` itself.
+pub fn era_days(until: i64) -> Vec<i64> {
+    let days: Vec<i64> = []
+    let next = month_start(ALL_DATED_FROM, 1)
+    while next - 1 < until {
+        days.push(next - 1)
+        next = month_start(next, 1)
+    }
+    days.push(until)
+    days
+}
+
+/// The stars of an entry at every one of `days` since it had any.
+priv fn climb(e: Entry, at: u64, days: [i64]) -> Climber {
+    let stars = [e.history.by_end_of(day) for day in days]
+    let from = stars.find_index({ n => n > 0 }) ?? 0
+    Climber { at, from, stars: stars[from..stars.len()].to_vec() }
+}
+
+/// Every entry that has a star, the one with the most first.
+pub fn everybody(entries: [Entry], days: [i64]) -> Vec<Climber> {
+    let order: Vec<(u64, u64)> = []
+    for at in 0..entries.len() { if entries[at].history.total() > 0 { order.push((entries[at].history.total(), at)) } }
+    order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering => b.0.cmp(a.0) })
+    [climb(entries[at], at, days) for (_, at) in order]
+}
+
+/// Every entry that was among the first `most` at the end of one of `days`, by the best place it held.
+pub fn climbers(entries: [Entry], days: [i64], most: u64) -> Vec<Climber> {
+    // The best place of each entry; `most` for one that never was among them.
+    let best: Vec<u64> = [most for _ in entries]
+    for day in days {
+        let first: Vec<(u64, u64)> = []
+        for at in 0..entries.len() {
+            let stars = entries[at].history.by_end_of(day)
+            if stars > 0 { first.insert_top_k((stars, at), most, { a, b => a.0 > b.0 }) }
+        }
+        for place in 0..first.len() {
+            let at = first[place].1
+            best[at] = std.num.min(best[at], place)
+        }
+    }
+    let found: Vec<(u64, u64)> = []
+    for at in 0..entries.len() { if best[at] < most { found.push((best[at], at)) } }
+    found.sort()
+    [climb(entries[at], at, days) for (_, at) in found]
+}

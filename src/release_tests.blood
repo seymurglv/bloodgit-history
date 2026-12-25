@@ -1,0 +1,59 @@
+namespace bloodgit
+
+priv fn stable(tag: str, day: i64) -> Release { Release { tag: tag.clone(), day, pre: false } }
+
+/// The tag named beside a rise in the stars of vitejs/vite, or nothing.
+priv fn named(releases: [Release], from: i64, to: i64) -> str {
+    if release_beside(releases, "vite", from, to) is .Some(r) { r.tag } else { "" }
+}
+
+test "a tag says how big a release is" {
+    for tag in ["v1.0.0", "bun-v1.0.0", "svelte@5.0.0", "2.0", "app-2024-v3.0.0"] { assert size_of(version_of(tag)) == 2 }
+    for tag in ["v1.2.0", "0.13.0", "py3-v1.40.0", "22.08", "v0.1"] { assert size_of(version_of(tag)) == 1 }
+    for tag in ["v1.2.3", "v1.0.1", "22.08.1", "v7", "build-12", "", "nightly", "1..0", "99999999999999999999.1.1"] { assert size_of(version_of(tag)) == 0 }
+}
+
+test "test builds are known by whole words" {
+    for tag in ["v3.0.0-rc.1", "5.0.0rc1", "1.0.0-beta", "nightly-2024", "v13.0.0-next.4", "Canary"] { assert is_test_build(tag) }
+    for tag in ["@astrojs/vercel@12.0.3", "nextcloud-31.0", "devbox-1.2", "v1.0.0", "", "\u{7248}\u{672c}1.0", "\u{1f680}"] { assert !is_test_build(tag) }
+}
+
+test "a release is named from three days before a rise to its peak" {
+    let releases = [stable("v1.0.3", 100), stable("v1.0.2", 97), stable("v1.0.1", 90)]
+    assert named(releases, 101, 101) == "v1.0.3"
+    assert named(releases, 97, 97) == "v1.0.2"
+    assert named(releases, 94, 96) == ""
+    assert named(releases, 94, 97) == "v1.0.2"
+    assert named(releases, 103, 110) == "v1.0.3"
+    assert named(releases, 104, 110) == ""
+    assert named([], 100, 101) == ""
+}
+
+test "a big release beats the patch after it, and any release beats a test build" {
+    assert named([stable("v2.2.2", 19), stable("v2.2.0", 17)], 19, 20) == "v2.2.0"
+    assert named([stable("22.08.1", 19), stable("22.08", 17)], 19, 20) == "22.08"
+    assert named([stable("v3.0.0-rc.1", 19), stable("v2.9.4", 17)], 19, 20) == "v2.9.4"
+    let flagged = Release { tag: "v4.0.0", day: 19, pre: true }
+    assert named([flagged.clone(), stable("v3.9.9", 21)], 19, 21) == "v3.9.9"
+    assert release_beside([flagged.clone()], "vite", 19, 19) == .Some(flagged)
+}
+
+test "size decides before the whole project, that before closeness, and closeness before the version" {
+    assert named([stable("plugin-legacy@8.0.0", 48), stable("v7.1.0", 50)], 50, 50) == "plugin-legacy@8.0.0"
+    assert named([stable("plugin-legacy@8.2.7", 50), stable("v8.4.5", 48)], 50, 50) == "v8.4.5"
+    assert named([stable("v8.4.1", 50), stable("v8.4.5", 48)], 50, 50) == "v8.4.1"
+}
+
+test "of two releases on one day the whole project and the newer version win, in any order" {
+    let day: Vec<Release> = [stable("create-vite@7.0.0", 50), stable("v7.0.0", 50), stable("v6.0.0", 50), stable("v5.4.9", 50)]
+    assert named(day, 50, 50) == "v7.0.0"
+    day.reverse()
+    assert named(day, 50, 50) == "v7.0.0"
+    assert named([stable("v17.9.9", 50), stable("v18.2.1", 50)], 50, 50) == "v18.2.1"
+}
+
+test "the project's own name in a tag stands for the whole project" {
+    for tag in ["v7.0.0", "7.0.0", "vite@7.0.0", "vite-v7.0.0", "Vite 7.0"] { assert is_whole(tag, "vite") }
+    for tag in ["create-vite@7.0.0", "vitest@7.0.0", "vite", "vite-", "plugin-7.0.0", "v", ""] { assert !is_whole(tag, "vite") }
+    assert named([stable("plugin-legacy@8.0.0", 50), stable("vite@7.0.0", 50)], 50, 50) == "vite@7.0.0"
+}

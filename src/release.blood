@@ -1,0 +1,90 @@
+/// Releases, and which one stands beside a jump in stars.
+namespace bloodgit
+
+/// How many days before a jump a release may be to be named beside it.
+pub const DAYS_BEFORE: i64 = 3
+
+@derive(std.Json, Eq, Show)
+pub struct Release { tag: str, day: i64, pre: bool }
+
+priv const TEST_WORDS: [str; 10] = ["rc", "beta", "alpha", "canary", "next", "nightly", "dev", "preview", "insider", "snapshot"]
+
+/// Whether a tag names a test build, whatever its GitHub flag says: `v2.0.0-rc.1`.
+priv fn is_test_build(tag: str) -> bool {
+    let low = "${std.text.ascii_lower_str(tag)} "
+    let start: u64 = 0
+    for i in 0..low.len() {
+        let c = low.byte(i)
+        if c >= 'a' && c <= 'z' { continue }
+        // Only a word can be cut out: between two other bytes there may be half a character.
+        if start < i && TEST_WORDS.any({ word => word == low[start..i] }) { return true }
+        start = i + 1
+    }
+    false
+}
+
+/// The numbers of the last dotted version in a tag: `bun-v1.2.0` gives 1, 2 and 0.
+priv fn version_of(tag: str) -> Vec<u64> {
+    let parts: Vec<u64> = []
+    let number: u64 = 0
+    let digits: u64 = 0
+    let best: Vec<u64> = []
+    for i in 0..=tag.len() {
+        let c: u8 = if i < tag.len() { tag.byte(i) } else { ' ' }
+        if c >= '0' && c <= '9' {
+            // Dates and build numbers can be long; past nine digits the value no longer matters.
+            if digits < 9 { number = number * 10 + (c - '0').to_u64() }
+            digits += 1
+            continue
+        }
+        if digits > 0 { parts.push(number) }
+        number = 0
+        if c != '.' || digits == 0 {
+            if parts.len() > 1 { best = std.mem.replace(mut parts, []) } else { parts.clear() }
+        }
+        digits = 0
+    }
+    best
+}
+
+/// How big a release its version announces: 2 for `x.0` and `x.0.0`, 1 for `x.y` and `x.y.0`, 0 for the
+/// rest.
+priv fn size_of(version: [u64]) -> u64 {
+    if version.len() < 2 { return 0 }
+    let patch = version.len() > 2 && version[2..version.len()].any({ n => n != 0 })
+    if patch { 0 } else if version[1] == 0 { 2 } else { 1 }
+}
+
+/// Whether a tag names the whole project: a version alone, or behind the project's own name. In
+/// vitejs/vite, `v7.0.0` and `vite@7.0.0` do, and `create-vite@7.0.0` names a part of it.
+priv fn is_whole(tag: str, project: str) -> bool {
+    let low = std.text.ascii_lower_str(tag)
+    let name = std.text.ascii_lower_str(project)
+    let at: u64 = if low.starts_with(name) && low.len() > name.len() && !is_alnum(low.byte(name.len())) { name.len() + 1 } else { 0 }
+    if at < low.len() && low.byte(at) == 'v' { at += 1 }
+    at < low.len() && low.byte(at) >= '0' && low.byte(at) <= '9'
+}
+
+/// What a release has to say about a jump. The greater of two says more: finished before test builds,
+/// bigger before smaller, the whole project before a part of it, closer before further, newer before
+/// older.
+@derive(Eq, Ord)
+priv struct Weight { finished: bool, size: u64, whole: bool, close: i64, version: Vec<u64> }
+
+priv fn Weight.of(r: Release, project: str, day: i64) -> Weight {
+    let version = version_of(r.tag)
+    Weight { finished: !r.pre && !is_test_build(r.tag), size: size_of(version), whole: is_whole(r.tag, project), close: -std.i64.abs(r.day - day), version }
+}
+
+/// The release of `project` to name beside a rise in stars from day `from` to its peak on day `to`: the
+/// one that says the most of those from [[DAYS_BEFORE]] days before it to the peak. What came out later
+/// can't have brought it.
+pub fn release_beside(releases: [Release], project: str, from: i64, to: i64) -> Option<Release> {
+    let found: Option<Release> = .None
+    for r in releases {
+        if r.day < from - DAYS_BEFORE || r.day > to { continue }
+        if found is .Some(best) && Weight.of(r, project, from) <= Weight.of(best, project, from) { continue }
+        found = .Some(r.clone())
+    }
+    found
+}

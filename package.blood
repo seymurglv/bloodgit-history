@@ -1,0 +1,10 @@
+Package {
+    name: "bloodgit-history"
+    version: "0.1.0"
+    entry: "bloodgit.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        // The ink of the page, for the pictures that leave the site. The page runs the same program in the browser.
+        Dep { name: "liquid", source: .Path { path: "liquid" }, caps: [], allow_ffi: true }
+    ]
+}

@@ -1,0 +1,57 @@
+namespace bloodgit
+
+test "the names of a comparison fit beside each other, however long they are" {
+    let fonts = provide { std.sys.Host } { Fonts.read("web/fonts")? }
+    let totals = ["1,200", "35", "10,000", "7", "250,000"]
+    for n in 2..=5 {
+        for long in 0..=5 {
+            // The first `long` names are a hundred letters long.
+            let names: Vec<str> = [if i < long { "personal-knowledge-base-".repeat(4) } else { "bun" } for i in 0..n]
+            let (fitting, size) = fit_names(names, totals[0..n], fonts, 808.0)
+            assert fitting.len() == n && size >= SMALLEST_NAME
+            assert row_width(fitting, totals[0..n], fonts, size) <= 808.0
+            // A name that fits stays whole, and a cut one says so.
+            for i in 0..n { assert fitting[i] == names[i] || (fitting[i].ends_with("…") && fitting[i].len() > 8) }
+        }
+    }
+}
+
+/// An entry whose first day holds `first` stars and every other one 2, since before GitHub had dates.
+priv fn aged(name: str, first: u64) -> Entry fails { Error } {
+    let daily: Vec<u64> = [if i == 0 { first } else { 2 } for i in 0..400]
+    Entry.from_record(Record { repo: name.clone(), fetched: 0, count: first + 798, start: ALL_DATED_FROM - 100, daily })?
+}
+
+test "names on a poster have their owners only where two are the same" {
+    let fonts = provide { std.sys.Host } { Fonts.read("web/fonts")? }
+    assert poster([aged("a/core", 50)?, aged("b/core", 50)?], fonts) != poster([aged("c/core", 50)?, aged("d/core", 50)?], fonts)
+    assert poster([aged("a/core", 50)?, aged("b/bun", 50)?], fonts) == poster([aged("c/core", 50)?, aged("d/bun", 50)?], fonts)
+}
+
+/// The colour numbers of a picture, one byte for each pixel after one at the start of every row.
+priv fn rows_of(file: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    let at: u64 = 8
+    loop {
+        let long: u64 = 0
+        for b in file[at..at + 4] { long = long * 256 + b.to_u64() }
+        if std.text.from_utf8_lossy(file[at + 4..at + 8]) == "IDAT" { return std.compress.deflate.inflate_zlib(file[at + 8..at + 8 + long], std.compress.deflate.Options {})? }
+        at += long + 12
+    }
+}
+
+test "a poster says how many days brought half of the stars, unless most have no date" {
+    let fonts = provide { std.sys.Host } { Fonts.read("web/fonts")? }
+    for (first, said) in [(50u64, true), (50000, false)] {
+        let rows = rows_of(poster([aged("a/b", first)?], fonts))?
+        let after = (MARGIN + fonts.bold.width(plural(first + 798, "star"), 26.0)).to_i64().to_u64() + 4
+        let ink = false
+        for y in 170..200 { for x in after..after + 300 { ink = ink || rows[y * 1201 + 1 + x] != 0 } }
+        assert ink == said
+    }
+}
+
+test "a short name leaves room for a long number under it" {
+    let fonts = provide { std.sys.Host } { Fonts.read("web/fonts")? }
+    let number = fonts.bold.width("1,234,567", 26.0)
+    assert row_width(["a", "b"], ["1,234,567", "1,234,567"], fonts, 18.0) == 2.0 * number + NAME_GAP
+}

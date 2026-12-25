@@ -1,0 +1,55 @@
+/// Repository names. They come from visitors, so nothing goes into a URL, a file name or a page
+/// before it has been through here.
+namespace bloodgit
+
+/// A name that passed [[Repo.parse]]: safe in a URL path, a file name and markup.
+@derive(Eq, Show)
+pub struct Repo { priv owner: str, priv name: str }
+
+priv fn is_alnum(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+/// Whether `s` has nothing but letters, digits and `signs`.
+priv fn made_of(s: str, signs: [u8]) -> bool {
+    std.bytes.of_str(s).all({ c => is_alnum(c) || signs.any({ sign => sign == c }) })
+}
+
+/// Owners have up to 39 letters, digits and hyphens (underscores in managed accounts) and start and
+/// end with a letter or digit.
+priv fn valid_owner(s: str) -> bool {
+    s.len() > 0 && s.len() <= 39 && made_of(s, ['-', '_']) && is_alnum(s.byte(0)) && is_alnum(s.byte(s.len() - 1))
+}
+
+/// Names have up to 100 letters, digits, `.`, `_` and `-`; `.` and `..` would change a path.
+priv fn valid_name(s: str) -> bool {
+    s.len() > 0 && s.len() <= 100 && made_of(s, ['.', '-', '_']) && s != "." && s != ".."
+}
+
+pub fn Repo.from_parts(owner: str, name: str) -> Repo fails { Error } {
+    if !valid_owner(owner) || !valid_name(name) { fail .BadName }
+    Repo { owner: owner.clone(), name: name.clone() }
+}
+
+/// Reads `owner/name`.
+pub fn Repo.parse(text: str) -> Repo fails { Error } {
+    let parts = text.split("/")
+    if parts.len() != 2 { fail .BadName }
+    Repo.from_parts(parts[0], parts[1])?
+}
+
+pub fn Repo.to_str(r: Repo) -> str { "${r.owner}/${r.name}" }
+pub fn Repo.owner(r: Repo) -> str { r.owner.clone() }
+pub fn Repo.name(r: Repo) -> str { r.name.clone() }
+
+/// The names without their owners, or with them where two would read the same.
+pub fn short_names(repos: [Repo]) -> Vec<str> {
+    let low = [std.text.ascii_lower_str(r.name) for r in repos]
+    [if low.filter({ name => name == low[i] }).len() > 1 { repos[i].to_str() } else { repos[i].name() } for i in 0..repos.len()]
+}
+
+/// The name GitHub treats as the same: it ignores the case of letters.
+pub fn Repo.key(r: Repo) -> str { std.text.ascii_lower_str(r.to_str()) }
+
+/// The file that keeps this repository. `~` can't be in a name, so two names never share a file.
+pub fn Repo.file_name(r: Repo) -> str { "${r.key().replace("/", "~")}.json" }

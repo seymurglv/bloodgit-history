@@ -1,0 +1,139 @@
+/// The geometry of a chart: what is shown, where a day and a number of stars fall, and the line of a
+/// history as an SVG path.
+namespace bloodgit
+
+/// `Page` leaves the colours to the page's own stylesheet; the others carry theirs.
+@derive(Copy, Eq, Show)
+pub enum Theme { Page, Dark, Light }
+
+/// What to draw: the size in pixels, the scale and the days.
+@derive(Copy, Eq, Show)
+pub struct Look {
+    width: u64 = 1200,
+    height: u64 = 420,
+    log: bool = false,
+    /// Count days from each repository's first star instead of by date.
+    by_age: bool = false,
+    /// The first and last day to show; the whole history when left out.
+    from: Option<i64> = .None,
+    to: Option<i64> = .None,
+    theme: Theme = .Page,
+    /// Fill the space under a single line.
+    area: bool = false,
+}
+
+/// Where days and stars fall on the drawing.
+pub struct Plot {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+    first: i64,
+    last: i64,
+    low: u64,
+    high: u64,
+    /// Stars from one label to the next, or 0 for a label at every power of ten.
+    step: u64,
+    log: bool,
+    by_age: bool,
+}
+
+priv fn Plot.level(p: Plot, stars: f64) -> f64 {
+    if p.log { std.f64.log10(std.f64.max(stars, 1.0)) } else { stars }
+}
+
+/// Days are places in time: `day` is its start, `day + 1` its end.
+pub fn Plot.x(p: Plot, day: f64) -> f64 {
+    p.left + (day - p.first.to_f64()) / (p.last + 1 - p.first).to_f64() * (p.right - p.left)
+}
+
+/// The place in time at `x`, the other way round.
+pub fn Plot.moment_at(p: Plot, x: f64) -> f64 {
+    p.first.to_f64() + (x - p.left) / (p.right - p.left) * (p.last + 1 - p.first).to_f64()
+}
+
+pub fn Plot.y(p: Plot, stars: f64) -> f64 {
+    let (low, high) = (p.level(p.low.to_f64()), p.level(p.high.to_f64()))
+    p.bottom - (p.level(stars) - low) / (high - low) * (p.bottom - p.top)
+}
+
+/// The height of the line of `h` at `x`, by date.
+pub fn Plot.y_at(p: Plot, h: History, x: f64) -> f64 { p.y(h.at(p.moment_at(x))) }
+
+/// The calendar day that stands at day 0 of the drawing.
+priv fn Plot.origin(p: Plot, h: History) -> i64 { if p.by_age { h.start() } else { 0 } }
+
+/// Fits `lines` into the given edges. A range that misses every line is ignored. A scale from a round
+/// number near the lines fills the drawing better than one from zero, but only a zoom gets it.
+pub fn Plot.fit(lines: [History], look: Look, left: f64, right: f64, top: f64, bottom: f64) -> Plot {
+    let p = Plot { left, right, top, bottom, first: std.i64.MAX, last: std.i64.MIN, low: 0, high: 1, step: 0, log: look.log, by_age: look.by_age }
+    for h in lines {
+        p.first = std.num.min(p.first, h.start() - p.origin(h))
+        p.last = std.num.max(p.last, h.end() - p.origin(h))
+    }
+    let from = std.num.max(look.from ?? p.first, p.first)
+    let to = std.num.min(look.to ?? p.last, p.last)
+    let zoomed = look.from is .Some(_) && from <= to
+    if from <= to { p.first = from; p.last = to }
+    let most: u64 = 1
+    let least = std.u64.MAX
+    for h in lines {
+        most = std.num.max(most, h.by_end_of(p.last + p.origin(h)))
+        least = std.num.min(least, h.by_end_of(p.first + p.origin(h) - 1))
+    }
+    if !zoomed { least = 0 }
+    p.step = round_step(most - least)
+    p.low = least / p.step * p.step
+    p.high = std.num.max((most + p.step - 1) / p.step, p.low / p.step + 1) * p.step
+    if p.log && p.low == 0 {
+        p.step = 0
+        p.low = 1
+        while p.low * 10 <= least { p.low *= 10 }
+        p.high = next_power(most)
+    }
+    p
+}
+
+/// Writes a coordinate with one decimal, or none where it is zero.
+pub fn put(mut out: std.bytes.Bytes, x: f64) {
+    let tenths = std.f64.round(x * 10.0).to_i64()
+    if tenths < 0 { out.push_byte('-') }
+    let size = std.i64.abs(tenths)
+    out.push_i64(size / 10)
+    if size % 10 != 0 {
+        out.push_byte('.')
+        out.push_i64(size % 10)
+    }
+}
+
+/// The line of `h` from the start of day `from` to the end of day `to`: a point for every day, or for every
+/// pixel where days are narrower than that.
+pub fn Plot.line(p: Plot, h: History, from: i64, to: i64) -> Vec<(f64, f64)> {
+    let days = to - from + 1
+    let pixels = std.f64.ceil(p.x((to + 1).to_f64()) - p.x(from.to_f64())).to_i64()
+    let points = std.num.clamp(pixels, 1, days)
+    let line: Vec<(f64, f64)> = Vec.with_capacity(points.to_u64() + 1)
+    for i in 0..=points {
+        let moment = from.to_f64() + (days * i).to_f64() / points.to_f64()
+        line.push((p.x(moment), p.y(h.at(moment + p.origin(h).to_f64()))))
+    }
+    line
+}
+
+/// Writes the same line as the start of an SVG path.
+pub fn put_line(mut out: std.bytes.Bytes, p: Plot, h: History, from: i64, to: i64) {
+    let line = p.line(h, from, to)
+    for i in 0..line.len() {
+        out.push_byte(if i == 0 { 'M' } else { 'L' })
+        put(mut out, line[i].0)
+        out.push_byte(' ')
+        put(mut out, line[i].1)
+    }
+}
+
+/// The days of `h` that are on the drawing, or `.None`.
+pub fn Plot.visible(p: Plot, h: History, from: i64, to: i64) -> Option<(i64, i64)> {
+    let first = std.num.max(p.first, from - p.origin(h))
+    let last = std.num.min(p.last, to - p.origin(h))
+    if first <= last { .Some((first, last)) } else { .None }
+}

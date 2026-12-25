@@ -1,0 +1,65 @@
+namespace bloodgit
+
+/// The notes on a drawing 800 pixels wide of a history with `daily` stars.
+priv fn notes_on(daily: [u64]) -> (Plot, History, Vec<Note>) fails { Error } {
+    let h = History.from_daily(20000, daily)?
+    let p = Plot.fit([h.clone()], Look {}, 60.0, 776.0, 70.0, 320.0)
+    (p, h, notes(p, h, Insight.of(h, [], "b").jumps, 1.0))
+}
+
+/// Whether two spaces have nothing in common, told in another way than the notes themselves use.
+priv fn apart(a: Space, b: Space) -> bool {
+    std.f64.min(a.right, b.right) <= std.f64.max(a.left, b.left) || std.f64.min(a.bottom, b.bottom) <= std.f64.max(a.top, b.top)
+}
+
+test "notes and their poles hide neither each other nor the line" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..20 {
+        let daily: Vec<u64> = [if rng.range_i64(0, 40) == 0 { rng.range_i64(1000, 90000).to_u64() } else { 50 } for _ in 0..500]
+        let (p, h, placed) = notes_on(daily)?
+        assert placed.len() <= NOTES
+        for a in 0..placed.len() {
+            let space = placed[a].space
+            assert space.left >= 60.0 && space.right <= 776.0 && space.top >= 58.0 && space.bottom <= 316.0
+            for (x, y) in p.line(h, p.first, p.last) { assert x < space.left || x > space.right || y < space.top || y > space.bottom }
+            for b in 0..placed.len() {
+                if a == b { continue }
+                assert apart(space, placed[b].space)
+                if placed[b].pole is .Some(pole) { assert apart(space, pole) }
+            }
+        }
+    }
+}
+
+test "a note stands beside its jump" {
+    for day in [35u64, 60, 100, 200, 300, 380, 397] {
+        let daily: Vec<u64> = [100 for _ in 0..400]
+        daily[day] = 9000
+        let (p, h, placed) = notes_on(daily)?
+        assert placed.len() == 1
+        let space = placed[0].space
+        let x = p.x(20000.5 + day.to_f64())
+        let y = p.y_at(h, x)
+        assert std.f64.abs(space.left - x) <= 14.0 || std.f64.abs(space.right - x) <= 14.0
+        assert placed[0].pole is .None && space.top - 14.0 <= y && y <= space.bottom + 14.0
+    }
+}
+
+test "a note that can't stand beside its jump has a pole to it" {
+    // The first is too low for a note beside it, so the note is over the line. The other is too close to the
+    // corner, so it is under the line.
+    for (day, stars, up) in [(20u64, 6000u64, true), (486, 1600, false)] {
+        let daily: Vec<u64> = [200 for _ in 0..490]
+        daily[day] = stars
+        let (p, h, placed) = notes_on(daily)?
+        let pole = placed[0].pole ?? Space { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+        let space = placed[0].space
+        let x = p.x(20000.5 + day.to_f64())
+        assert pole.left < x && x < pole.right
+        // One end on the line, the other beside the text.
+        let (foot, head) = if up { (pole.bottom, pole.top) } else { (pole.top, pole.bottom) }
+        assert std.f64.abs(foot - p.y_at(h, x)) < 0.01 && (head < foot) == up
+        assert space.top < head && head < space.bottom
+        assert std.f64.min(std.f64.abs(space.left - x), std.f64.abs(space.right - x)) < 7.0
+    }
+}

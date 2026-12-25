@@ -1,0 +1,60 @@
+/// Reading GitHub where nobody can wait for an answer: in a browser, where one arrives only after the program
+/// has given way to the page. So a reading is run again and again. Every run takes the answers that are there
+/// and sends for those that aren't, and the last one finds them all.
+namespace bloodgit
+
+/// What was asked so far, and what came back.
+pub shareable service Answers {
+    /// The answer to `question`, which is an address and, below it, what is sent there. As [[read_answer]] wants
+    /// it. When there is none yet, it is sent for.
+    fn find(question: str) -> Option<str>
+    /// Whether anything had to be sent for since the run began.
+    fn missing() -> bool
+    fn has_token() -> bool
+}
+
+priv fn relayed(question: str) -> str needs { Answers } fails { Error } {
+    let .Some(answer) = Answers.find(question) else { fail .Pending { done: 0, pages: 0 } }
+    read_answer(answer)?
+}
+
+pub layer RelayGitHub: GitHub needs { Answers } {
+    fn get(path: str) -> str fails { Error } { relayed("https://api.github.com$path")? }
+    fn ask(body: str) -> str fails { Error } { relayed("https://api.github.com/graphql\n$body")? }
+    fn has_token() -> bool { Answers.has_token() }
+}
+
+pub layer RelayNews: HackerNews needs { Answers } {
+    fn search(path: str) -> str fails { Error } { relayed("https://hn.algolia.com$path")? }
+}
+
+/// What was found out, if it was: the site does without posts and activity when it has to, and says so.
+priv fn known<T>(move found: Result<T, Error>) -> Option<T> { match move found { .Ok(value) => .Some(value), .Err(_) => .None } }
+
+/// Runs the reading of a repository once more, and puts it on the shelf when it is complete. Returns what was
+/// read, or nothing as long as answers are missing. `now` is the moment the reading began, in Unix seconds:
+/// every run has to ask the same. The site in `static/` calls this.
+priv fn read_again(library: std.sync.Shared<std.sync.Mutex<Library>>, repo: Repo, now: i64) -> Option<Record>
+    needs { Answers, std.tasks.Tasks } fails { Error } {
+    if library.with_mutex({ mut lib => lib.call_off(repo, now) }) is .Some(until) { fail .Refused { until } }
+    try {
+        provide { RelayGitHub, RelayNews } {
+            let record = read_repo(repo, now, { done, pages => note_progress(library, repo, done, pages) })?
+            let today = Repo.parse(record.repo)?
+            record.aliases = library.with_mutex({ mut lib => lib.shelf.other_names(repo, today) })
+            record.posts = known(try read_posts(Haunts.of(today, record.aliases, record.homepage)))
+            record.pulse = if Answers.has_token() { known(try ask_pulse(today, now)) } else { .None }
+            if Answers.missing() { return .None }
+            let entry = Entry.from_record(record)?
+            let _ = library.with_mutex({ mut lib => lib.bring(repo, move entry) })
+            .Some(record)
+        }
+    } catch {
+        // What looks like a failure may be the lack of an answer.
+        error => {
+            if Answers.missing() { return .None }
+            library.with_mutex({ mut lib => lib.give_up(repo, error.clone(), now) })
+            fail error
+        }
+    }
+}

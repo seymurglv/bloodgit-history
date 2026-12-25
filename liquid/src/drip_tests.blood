@@ -1,0 +1,69 @@
+namespace liquid
+
+/// Two blocks, one below the other, with 40 nodes of film each.
+priv fn two_blocks() -> Vec<f32> {
+    [100.0, 100.0, 300.0, 120.0, 0.0, 0.0, 0.0, 40.0, 16.0, 10.0,
+        100.0, 240.0, 300.0, 120.0, 0.0, 0.0, 40.0, 40.0, 16.0, 10.0]
+}
+
+priv fn nobody() -> Touch { Touch { x: 0.0, y: 0.0, u: 0.0, v: 0.0, on: false, floor: 420.0 } }
+
+priv fn one_drip(length: f32, falls: f32) -> Vec<f32> { [0.0, 1.0, 0.0, 0.0, 2.0, length, falls, 0.0, 0.0, 0.5, 1.0] }
+
+test "the path goes up one side, over the top and down the other" {
+    let blocks = two_blocks()
+    let (from, top, to) = (spot(blocks, 0, 0.0), spot(blocks, 0, 0.5), spot(blocks, 0, 1.0))
+    assert from.x == 100.0 && from.y == 126.0 && from.down == -1.0
+    assert std.f32.abs(top.x - 250.0) < 0.01 && top.y == 100.0 && top.down == 0.0
+    assert to.x == 400.0 && std.f32.abs(to.y - 126.0) < 0.01 && to.down == 1.0
+    assert std.f32.abs(spot(blocks, 0, landing(blocks, 0, 180.0)).x - 180.0) < 0.01
+}
+
+test "film runs round the corners, and none of it is lost" {
+    let blocks = two_blocks()
+    let (film, sway, rate) = (field(0.0, 80), field(0.0, 80), field(0.0, 80))
+    for i in 0..40 { film[i] = 3.0 }
+    let before = total(film)
+    for _ in 0..200 { lie(blocks, mut film, mut sway, mut rate, nobody(), 0.016) }
+    assert std.f32.abs(total(film) - before) < 0.01
+    assert film[0] > 4.0 && film[39] > 4.0
+    for i in 40..80 { assert film[i] == 0.0 }
+}
+
+test "a drip stops where it has to" {
+    let blocks = two_blocks()
+    let (film, drips, drops) = (field(4.0, 80), one_drip(30.0, 0.0), field(0.0, 10 * DROP))
+    for _ in 0..600 { hang(blocks, mut film, mut drips, mut drops, nobody(), 0.016) }
+    assert drips[2] == 30.0
+    assert total(drops) == 0.0
+}
+
+test "at the lower edge drops let go, and land on the next block" {
+    let blocks = two_blocks()
+    let (film, rate, drips, drops) = (field(0.0, 80), field(0.0, 80), one_drip(20.0, 1.0), field(0.0, 10 * DROP))
+    for i in 0..40 { film[i] = 5.0 }
+    drips[1] = 0.9
+    for _ in 0..900 {
+        for i in 36..40 { film[i] = 5.0 }
+        hang(blocks, mut film, mut drips, mut drops, nobody(), 0.016)
+        fly(blocks, mut film, mut rate, mut drops, nobody(), 0.016)
+    }
+    assert total(film[40..80]) > 1.0
+}
+
+test "drops below the floor are gone" {
+    let blocks = two_blocks()
+    let (film, rate, drops) = (field(0.0, 80), field(0.0, 80), field(0.0, DROP))
+    assert release(mut drops, 20.0, 100.0, 0.0, 0.0, 3.0)
+    assert !release(mut drops, 20.0, 100.0, 0.0, 0.0, 3.0)
+    for _ in 0..120 { fly(blocks, mut film, mut rate, mut drops, nobody(), 0.016) }
+    assert drops[4] <= 0.0
+}
+
+test "strokes never go past the room for them" {
+    let blocks = two_blocks()
+    let (film, sway, drips, drops) = (field(3.0, 80), field(0.0, 80), one_drip(30.0, 0.0), field(1.0, 4 * DROP))
+    let (small, big) = (field(0.0, 5 * STROKE), field(0.0, 200 * STROKE))
+    assert strokes(blocks, 9, film, sway, drips, drops, mut small) == 5
+    assert strokes(blocks, 9, film, sway, drips, drops, mut big) == 78 + 6 + 4
+}

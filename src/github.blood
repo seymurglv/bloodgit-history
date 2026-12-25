@@ -1,0 +1,332 @@
+/// Reading GitHub: the questions this site asks and the answers it accepts. `curl.blood` does the
+/// talking on a server, `relay.blood` in a browser.
+namespace bloodgit
+
+/// The one place that reaches GitHub, so tests can stand in for it.
+pub shareable service GitHub {
+    /// The body of `GET https://api.github.com{path}`.
+    fn get(path: str) -> str fails { Error }
+    /// The body of the answer to a GraphQL request. Needs a token.
+    fn ask(body: str) -> str fails { Error }
+    fn has_token() -> bool
+}
+
+/// Takes apart what came back: a body, and on the last line the status, the requests left in this hour and
+/// when the next one begins. Turns every status but 200 into an error.
+pub fn read_answer(out: str) -> str fails { Error } {
+    let at = out.rfind("\n") ?? fail .Transport { detail: "an answer without a status" }
+    let line = out[at + 1..out.len()].clone()
+    let report = [std.num.parse_i64(word) ?? 0 for word in line.split(" ")]
+    let (left, reset) = (report.get(1) ?? 1, report.get(2) ?? 0)
+    // A time no calendar knows is as good as none.
+    let starts = if day_of(reset) is .Some(_) { reset } else { 0 }
+    match report.get(0) ?? 0 {
+        // GraphQL answers with 200 also when the hourly limit is used up.
+        200 if left == 0 && out.contains("\"RATE_LIMIT") => fail .Refused { until: starts },
+        200 => out[0..at].clone(),
+        401 => fail .BadToken,
+        404 => fail .NotFound,
+        403 | 429 => fail .Refused { until: if left == 0 { starts } else { 0 } },
+        status => fail .Upstream { status },
+    }
+}
+
+/// What GitHub says about a repository besides its stars.
+@derive(Eq, Show)
+pub struct About {
+    /// The name today: a renamed repository still answers to its old one.
+    name: str,
+    description: str,
+    language: str,
+    homepage: str,
+    topics: Vec<str>,
+    /// The SPDX identifier of its licence.
+    license: str,
+    /// The day it was created.
+    created: i64,
+    releases: Vec<Release>,
+    releases_since: i64,
+}
+
+/// Releases are read newest first, a hundred to a page, up to this many pages.
+priv const RELEASE_PAGES: u64 = 20
+
+/// As many topics as [[ABOUT_QUERY]] asks for; the plain answer brings all.
+priv const MOST_TOPICS: u64 = 12
+
+priv const ABOUT_QUERY: str = r#"query($owner: String!, $name: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner description homepageUrl createdAt isPrivate
+    primaryLanguage { name }
+    licenseInfo { spdxId }
+    repositoryTopics(first: 12) { nodes { topic { name } } }
+    releases(first: 100, after: $after, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { tagName publishedAt isPrerelease isDraft }
+    }
+  }
+}"#
+
+@derive(std.Json)
+priv struct Question { query: str, variables: Variables }
+@derive(std.Json)
+priv struct Variables { owner: str, name: str, after: Option<str> }
+
+/// GitHub's day for `2023-09-08T14:01:02Z`.
+priv fn day_of_time(text: str) -> i64 fails { Error } {
+    let moment = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => fail .BadData { reason: "not a time: $text" } }
+    github_day(moment.ns / 1_000_000_000) ?? fail .BadData { reason: "not a time of GitHub: $text" }
+}
+
+/// Text that may be `null`.
+priv fn text_or_empty(c: std.json.Cursor, key: str) -> str fails { std.json.Bad } { c.opt_str(key)? ?? "" }
+
+/// The text under `key` in the object under `outer`, either of which may be `null`.
+priv fn text_inside(c: std.json.Cursor, outer: str, key: str) -> str fails { std.json.Bad } {
+    if c.opt_field(outer)? is .Some(inner) { text_or_empty(inner, key)? } else { "" }
+}
+
+/// Reads one GraphQL answer into `about` and returns the cursor of the next page of releases.
+priv fn read_about(json: str, mut about: About) -> Option<str> fails { Error, std.json.Bad } {
+    let root = std.json.Cursor.new(json)
+    let data = root.opt_field("data")?
+    let found: Option<std.json.Cursor> = if data is .Some(d) { d.opt_field("repository")? } else { .None }
+    let .Some(repo) = found else {
+        if json.contains("\"NOT_FOUND\"") { fail Error.NotFound }
+        if json.contains("\"RATE_LIMIT") { fail Error.Refused { until: 0 } }
+        fail Error.BadData { reason: "GraphQL answer without a repository" }
+    }
+    // A token with wider scopes than it needs must not show its owner's private repositories.
+    if repo.field("isPrivate")?.as_bool()? { fail Error.NotFound }
+    about.name = repo.field("nameWithOwner")?.as_str()?
+    about.description = text_or_empty(repo, "description")?
+    about.language = text_inside(repo, "primaryLanguage", "name")?
+    about.homepage = text_or_empty(repo, "homepageUrl")?
+    about.license = text_inside(repo, "licenseInfo", "spdxId")?
+    about.topics = []
+    let topics = repo.field("repositoryTopics")?.field("nodes")?
+    while topics.next_elem()? is .Some(node) { about.topics.push(node.field("topic")?.field("name")?.as_str()?) }
+    about.created = day_of_time(repo.field("createdAt")?.as_str()?)?
+    let releases = repo.field("releases")?
+    let nodes = releases.field("nodes")?
+    while nodes.next_elem()? is .Some(node) {
+        if node.field("isDraft")?.as_bool()? { continue }
+        let .Some(published) = node.opt_str("publishedAt")? else { continue }
+        about.releases.push(Release {
+            tag: node.field("tagName")?.as_str()?,
+            day: day_of_time(published)?,
+            pre: node.field("isPrerelease")?.as_bool()?,
+        })
+    }
+    let page = releases.field("pageInfo")?
+    if page.field("hasNextPage")?.as_bool()? { page.opt_str("endCursor")? } else { .None }
+}
+
+/// Reads `GET /repos/{owner}/{repo}`, which says nothing about releases.
+priv fn read_about_plain(json: str) -> About fails { Error, std.json.Bad } {
+    let repo = std.json.Cursor.new(json)
+    if repo.field("private")?.as_bool()? { fail Error.NotFound }
+    let topics: Vec<str> = []
+    if repo.opt_field("topics")? is .Some(found) {
+        let names = found
+        while topics.len() < MOST_TOPICS && names.next_elem()? is .Some(name) { topics.push(name.as_str()?) }
+    }
+    About {
+        name: repo.field("full_name")?.as_str()?,
+        description: text_or_empty(repo, "description")?,
+        language: text_or_empty(repo, "language")?,
+        homepage: text_or_empty(repo, "homepage")?,
+        topics,
+        license: text_inside(repo, "license", "spdx_id")?,
+        created: day_of_time(repo.field("created_at")?.as_str()?)?,
+        releases: [],
+        releases_since: LAST_DAY,
+    }
+}
+
+/// Everything about a repository but its stars. Without a token GitHub answers no GraphQL, and
+/// releases stay unread.
+pub fn ask_about(repo: Repo) -> About needs { GitHub } fails { Error } {
+    try {
+        if !GitHub.has_token() { return read_about_plain(GitHub.get("/repos/${repo.to_str()}")?)? }
+        let about = About { name: "", description: "", language: "", homepage: "", topics: [], license: "", created: 0, releases: [], releases_since: 0 }
+        let after: Option<str> = .None
+        for _ in 0..RELEASE_PAGES {
+            let variables = Variables { owner: repo.owner(), name: repo.name(), after: after.clone() }
+            after = read_about(GitHub.ask(std.json.encode(Question { query: ABOUT_QUERY, variables }))?, mut about)?
+            if after is .None { return about }
+        }
+        if about.releases.len() > 0 { about.releases_since = about.releases[about.releases.len() - 1].day }
+        about
+    } catch {
+        std.json.Bad { at, .. } => fail Error.BadData { reason: "repository is not the expected JSON at byte $at" },
+        e => fail e,
+    }
+}
+
+/// Every list here is asked for its length only, so however long they are, this is one cheap request.
+priv const PULSE_QUERY: str = r#"query($owner: String!, $name: String!, $since: GitTimestamp!) {
+  repository(owner: $owner, name: $name) {
+    isPrivate isArchived createdAt pushedAt forkCount
+    watchers { totalCount }
+    openIssues: issues(states: OPEN) { totalCount }
+    closedIssues: issues(states: CLOSED) { totalCount }
+    openPulls: pullRequests(states: OPEN) { totalCount }
+    mergedPulls: pullRequests(states: MERGED) { totalCount }
+    languages(first: 6, orderBy: {field: SIZE, direction: DESC}) { totalSize edges { size node { name } } }
+    defaultBranchRef { target { ... on Commit { all: history { totalCount } year: history(since: $since) { totalCount } } } }
+  }
+}"#
+
+@derive(std.Json)
+priv struct PulseQuestion { query: str, variables: PulseVariables }
+@derive(std.Json)
+priv struct PulseVariables { owner: str, name: str, since: str }
+
+priv fn count_in(c: std.json.Cursor, key: str) -> u64 fails { std.json.Bad } { c.field(key)?.field("totalCount")?.as_u64()? }
+
+/// Reads the answer to [[PULSE_QUERY]].
+priv fn read_pulse(json: str, now: i64) -> Pulse fails { Error, std.json.Bad } {
+    let root = std.json.Cursor.new(json)
+    let data = root.opt_field("data")?
+    let found: Option<std.json.Cursor> = if data is .Some(d) { d.opt_field("repository")? } else { .None }
+    let .Some(repo) = found else {
+        if json.contains("\"RATE_LIMIT") { fail Error.Refused { until: 0 } }
+        fail Error.BadData { reason: "GraphQL answer without a repository" }
+    }
+    if repo.field("isPrivate")?.as_bool()? { fail Error.NotFound }
+    let code = repo.field("languages")?
+    // An empty repository has no code, and dividing by nothing would stop the server.
+    let size = std.num.max(code.field("totalSize")?.as_u64()?, 1)
+    let languages: Vec<CodeShare> = []
+    let edges = code.field("edges")?
+    while edges.next_elem()? is .Some(edge) {
+        let bytes = std.num.min(edge.field("size")?.as_u64()?, size)
+        let thousandths = (bytes.to_f64() / size.to_f64() * 1000.0 + 0.5).to_u64()
+        if thousandths > 0 { languages.push(CodeShare { name: edge.field("node")?.field("name")?.as_str()?, thousandths }) }
+    }
+    let created = day_of_time(repo.field("createdAt")?.as_str()?)?
+    let commits: u64 = 0
+    let commits_year: u64 = 0
+    // A repository without commits has no main branch.
+    if repo.opt_field("defaultBranchRef")? is .Some(branch) {
+        let target = branch.field("target")?
+        commits = count_in(target, "all")?
+        commits_year = count_in(target, "year")?
+    }
+    Pulse {
+        read: github_day(now) ?? 0,
+        created,
+        pushed: if repo.opt_str("pushedAt")? is .Some(time) { day_of_time(time)? } else { created },
+        archived: repo.field("isArchived")?.as_bool()?,
+        forks: repo.field("forkCount")?.as_u64()?,
+        watchers: count_in(repo, "watchers")?,
+        issues_open: count_in(repo, "openIssues")?,
+        issues_closed: count_in(repo, "closedIssues")?,
+        pulls_open: count_in(repo, "openPulls")?,
+        pulls_merged: count_in(repo, "mergedPulls")?,
+        commits,
+        commits_year,
+        languages,
+    }
+}
+
+/// Whether a repository is alive, asked at the moment `now` (Unix seconds). Needs a token.
+pub fn ask_pulse(repo: Repo, now: i64) -> Pulse needs { GitHub } fails { Error } {
+    let since = std.time.format_rfc3339(std.time.Timestamp { ns: (now - 365 * 86400) * 1_000_000_000 })
+    let question = PulseQuestion { query: PULSE_QUERY, variables: PulseVariables { owner: repo.owner(), name: repo.name(), since } }
+    try { read_pulse(GitHub.ask(std.json.encode(question))?, now)? } catch {
+        std.json.Bad { at, .. } => fail Error.BadData { reason: "activity is not the expected JSON at byte $at" },
+        e => fail e,
+    }
+}
+
+/// The week of a day, counted from the Sunday before 1970: GitHub's weeks start on Sundays.
+priv fn week_of(day: i64) -> i64 { (day + 4) / 7 }
+
+/// How many pages a history has that began when the repository was created.
+pub fn pages_of(created: i64, today: i64) -> u64 {
+    let weeks = std.num.max(week_of(today) - week_of(created), 0).to_u64() + 1
+    std.num.min((weeks + WEEKS_PER_PAGE - 1) / WEEKS_PER_PAGE, MAX_PAGES)
+}
+
+/// Pages read at the same time.
+priv const TOGETHER: u64 = 6
+
+/// GitHub's answers for the pages `first..=last` of a history, all asked for at once. Each page gets a
+/// task of its own, however few processors there are: a task that waits for the network needs none.
+priv fn ask_pages(repo: Repo, first: u64, last: u64) -> Vec<Result<str, Error>> needs { GitHub, std.tasks.Tasks } {
+    scope {
+        let asked: Vec<std.tasks.Task<str, Error>> = Vec.new_linear()
+        for page in first..=last {
+            asked.push_linear(fork { GitHub.get("/repos/${repo.to_str()}/stargazers/history?per_page=$WEEKS_PER_PAGE&page=$page")? })
+        }
+        let answers: Vec<Result<str, Error>> = []
+        for task in move asked { answers.push(std.tasks.Task.join(move task)) }
+        answers
+    }
+}
+
+/// Every week of a history, newest first. The first `expected` pages are read several at a time; the
+/// history ends at the first page that isn't full. `progress` hears how many pages are in.
+priv fn read_weeks(repo: Repo, expected: u64, progress: |u64| -> ()) -> Vec<Week> needs { GitHub, std.tasks.Tasks } fails { Error } {
+    let weeks: Vec<Week> = []
+    let page: u64 = 1
+    while page <= MAX_PAGES {
+        let until = std.num.clamp(expected, page, page + TOGETHER - 1)
+        for answer in ask_pages(repo, page, until) {
+            let got = parse_weeks(answer.clone()?)?
+            let last = got.len() < WEEKS_PER_PAGE
+            // The end can come one page early: the last page may be empty.
+            if last && page + 1 < expected { fail .BadData { reason: "page $page of $expected has only ${got.len()} weeks" } }
+            weeks.append_move(move got)
+            if last { return weeks }
+            page += 1
+        }
+        progress(until)
+    }
+    fail .BadData { reason: "history is longer than $MAX_PAGES pages" }
+}
+
+/// Fails when so many stars are missing from the days that a part of the history must be. A few always
+/// can: GitHub's own numbers differ by up to 4 in one repository of ten.
+priv fn check_total(days: u64, count: u64) fails { Error } {
+    if count > days + days / 20 + 10 { fail .BadData { reason: "the days hold ${commas(days)} of ${commas(count)} stars" } }
+}
+
+/// Everything the site keeps of a repository, read from GitHub at the moment `now` (Unix seconds). It
+/// comes under its name of today. `progress` hears how many of how many history pages are in.
+pub fn read_repo(asked: Repo, now: i64, progress: |u64, u64| -> ()) -> Record needs { GitHub, std.tasks.Tasks } fails { Error } {
+    let about = ask_about(asked)?
+    let repo = Repo.parse(about.name)?
+    let today = github_day(now) ?? fail .BadData { reason: "this computer's clock is wrong" }
+    let pages = pages_of(about.created, today)
+    progress(0, pages)
+    let (history, count) = try {
+        let weeks = read_weeks(repo, pages, { done => progress(done, pages) })?
+        (History.from_weeks(weeks, today)?, parse_count(GitHub.get("/repos/${repo.to_str()}/stargazers/count")?)?)
+    } catch {
+        // The repository was there a moment ago, so it is this answer that is missing.
+        Error.NotFound => fail Error.Upstream { status: 404 },
+        e => fail e,
+    }
+    check_total(history.total(), count)?
+    Record {
+        repo: repo.to_str(),
+        description: about.description,
+        language: about.language,
+        homepage: about.homepage,
+        topics: about.topics,
+        license: about.license,
+        fetched: now,
+        count,
+        start: history.start(),
+        daily: history.daily(),
+        releases: about.releases,
+        releases_since: about.releases_since,
+        // Hacker News isn't GitHub's to know: the reader asks it for the posts.
+        posts: .None,
+        // Asked for on its own: GitHub counts the commits of a long history slowly, and sometimes not at all.
+        pulse: .None,
+    }
+}

@@ -1,0 +1,45 @@
+namespace bloodgit
+
+/// A repository read at noon of day 20399, with `first` stars on its first day and `each` on every other.
+priv fn grown(name: str, days: u64, first: u64, each: u64, language: str) -> Entry fails { Error } {
+    let daily = [if i == 0 { first } else { each } for i in 0..days]
+    Entry.from_record(Record { repo: name.clone(), fetched: 20399 * 86400 + 72000, count: 0, start: 20400 - days.to_i64(), daily, language: language.clone() })?
+}
+
+test "equals share a place, and only the same language counts" {
+    let all = [grown("a/a", 100, 50, 1, "Go")?, grown("a/b", 100, 50, 1, "Go")?, grown("a/c", 100, 900, 1, "C")?, grown("a/d", 100, 1, 0, "")?]
+    assert [rank_by_stars(all, at) for at in 0..4] == [Rank { rank: 2, of: 4 }, Rank { rank: 2, of: 4 }, Rank { rank: 1, of: 4 }, Rank { rank: 4, of: 4 }]
+    assert rank_in_language(all, 1) == .Some(Rank { rank: 1, of: 2 })
+    assert rank_in_language(all, 3) == .None
+}
+
+test "a month is counted over the same days for everybody" {
+    let all: Vec<Entry> = []
+    for i in 0..19 { all.push(grown("a/r$i", 100, 1, i, "")?) }
+    // Not read for a day: it doesn't know the last whole one.
+    all.push(Entry { fetched: 20398 * 86400 + 72000, ..grown("a/stale", 100, 1, 50, "")? })
+    assert rank_by_gain(all, 18, 30) == .Some((Rank { rank: 1, of: 19 }, 18 * 30))
+    assert rank_by_gain(all, 0, 30) == .Some((Rank { rank: 19, of: 19 }, 0))
+    assert rank_by_gain(all, 19, 30) == .None
+}
+
+test "a place at an age is among those that got so old" {
+    let all: Vec<Entry> = [grown("a/young", 11, 100, 10, "")?]
+    for i in 1..=8 { all.push(grown("a/r$i", 400, i * 40, 0, "")?) }
+    assert rank_at_age(all, 0) == .None
+    all.push(grown("a/r9", 400, 360, 0, "")?)
+    // Ten whole days: 100 on the first and ten on nine more. Five to nine times 40 is more.
+    assert rank_at_age(all, 0) == .Some((Rank { rank: 6, of: 10 }, 9))
+    assert rank_at_age(all, 1) == .None
+}
+
+test "peers are at least a year older and had about as many stars" {
+    let all = [
+        grown("a/young", 11, 100, 10, "")?, grown("a/same", 400, 100, 10, "")?, grown("a/half", 400, 95, 0, "")?, grown("a/double", 400, 380, 0, "")?,
+        grown("a/less", 400, 90, 0, "")?, grown("a/little", 400, 10, 0, "")?, grown("a/much", 400, 5000, 0, "")?, grown("a/brief", 300, 190, 0, "")?,
+    ]
+    let found = peers(all, 0)
+    assert [all[p.at].repo.name() for p in found] == ["same", "half", "double", "less", "little"]
+    assert found[0] == Peer { at: 1, then: 190, later: 190 + 3650 }
+    assert peers(all, 1).len() == 0
+}

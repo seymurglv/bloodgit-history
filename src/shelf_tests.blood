@@ -1,0 +1,114 @@
+namespace bloodgit
+
+priv fn entry(name: str, stars: u64, aliases: [str]) -> Entry fails { Error } {
+    let old: Vec<str> = []
+    for a in aliases { old.push(a.clone()) }
+    Entry.from_record(Record { repo: name.clone(), fetched: 0, count: stars, start: 20000, daily: [stars], aliases: old })?
+}
+
+priv fn shelf() -> Shelf { Shelf { entries: [], places: std.SecureMap.with_key(std.crypto.SipKey.from_bytes([7; 16])) } }
+
+/// The stars of the entry a name leads to.
+priv fn stars(s: Shelf, name: str) -> Option<u64> fails { Error } {
+    if s.find(Repo.parse(name)?) is .Some(at) { .Some(s.entries()[at].history.total()) } else { .None }
+}
+
+test "an entry is found by any case and by its old names" {
+    let s = shelf()
+    s.put(entry("react/react", 5, ["facebook/react"])?)
+    assert stars(s, "React/React")? == .Some(5)
+    assert stars(s, "Facebook/React")? == .Some(5)
+    assert stars(s, "vuejs/vue")? == .None
+}
+
+test "a second reading takes the place of the first" {
+    let s = shelf()
+    s.put(entry("a/b", 1, [])?)
+    s.put(entry("c/d", 2, [])?)
+    s.put(entry("A/b", 3, [])?)
+    assert s.entries().len() == 2
+    assert stars(s, "a/b")? == .Some(3)
+}
+
+test "an old name that somebody else took leads to the new repository" {
+    let s = shelf()
+    s.put(entry("new/name", 1, ["old/name"])?)
+    s.put(entry("old/name", 2, [])?)
+    assert s.entries().len() == 2
+    assert stars(s, "old/name")? == .Some(2)
+    assert stars(s, "new/name")? == .Some(1)
+}
+
+test "a name of today belongs to its repository, whoever had it before" {
+    let s = shelf()
+    s.put(entry("old/name", 2, [])?)
+    s.put(entry("new/name", 1, ["old/name"])?)
+    assert stars(s, "old/name")? == .Some(2)
+    // Once that one is gone, the name leads to who had it before.
+    s.remove(Repo.parse("old/name")?)
+    assert stars(s, "old/name")? == .Some(1)
+}
+
+test "a removed entry is gone under every name, and the others stay" {
+    let s = shelf()
+    s.put(entry("a/b", 1, ["x/y"])?)
+    s.put(entry("c/d", 2, [])?)
+    s.put(entry("e/f", 3, [])?)
+    // An old name is not enough: it may be asked for because GitHub just gave it to somebody else.
+    s.remove(Repo.parse("x/y")?)
+    assert stars(s, "x/y")? == .Some(1)
+    s.remove(Repo.parse("a/b")?)
+    s.remove(Repo.parse("not/there")?)
+    assert stars(s, "a/b")? == .None
+    assert stars(s, "x/y")? == .None
+    assert stars(s, "c/d")? == .Some(2)
+    assert stars(s, "e/f")? == .Some(3)
+}
+
+test "a record keeps everything on its way through JSON" {
+    let r = Record { repo: "a/b", description: "\"quoted\" <b>\n", language: "C++", fetched: 1, count: 6, start: 20000, daily: [1, 2, 3], releases: [Release { tag: "v1", day: 20001, pre: true }], releases_since: 7, aliases: ["c/d"] }
+    assert std.json.decode<Record>(std.json.encode(r))? == r
+    let bare = std.json.decode<Record>("{\"repo\":\"a/b\",\"fetched\":1,\"count\":1,\"start\":20000,\"daily\":[1],\"more\":{}}")?
+    assert bare.releases.len() == 0
+    assert (try Entry.from_record(Record { repo: "bad", ..bare.clone() })) is .Err(.BadName)
+    assert (try Entry.from_record(Record { aliases: [""], ..bare.clone() })) is .Err(.BadName)
+    assert (try Entry.from_record(Record { fetched: std.i64.MIN, ..bare })) is .Err(.BadData { .. })
+}
+
+test "shortcodes leave a description, and nothing else does" {
+    assert without_shortcodes(":books: Freely available :rocket:") == "Freely available"
+    assert without_shortcodes("SVG and HTML. :bar_chart::chart_with_upwards_trend::tada:") == "SVG and HTML."
+    for text in ["std::vec::Vec", "at 12:30:45", "a : b : c", "ratio 3:1", ":", "::", ":Not one:", "caf\u{e9} :) ok", ""] {
+        assert without_shortcodes(text) == text
+    }
+}
+
+test "a full shelf lets go of what nobody asked for the longest" {
+    let s = shelf()
+    for name in ["a/b", "c/d", "e/f"] { s.put(entry(name, 1, [])?) }
+    s.touch(0, 10)
+    s.touch(1, 5)
+    s.touch(2, 7)
+    assert s.shed(3) == .None
+    // Reading an entry again doesn't make it forgotten.
+    s.put(entry("c/d", 2, [])?)
+    assert s.shed(2) == .Some(Repo.parse("c/d")?)
+    assert s.entries().len() == 2
+    assert s.shed(1) == .Some(Repo.parse("e/f")?)
+    assert stars(s, "a/b")? == .Some(1)
+}
+
+test "only an address of the web is a homepage" {
+    for (given, right) in [
+        ("https://bun.com", "https://bun.com"), (" http://www.duckdb.org ", "http://www.duckdb.org"), ("graphify.com", "http://graphify.com"),
+        ("HTTPS://a.dev/x?y=1#z", "HTTPS://a.dev/x?y=1#z"), ("https://bücher.example/", "https://bücher.example/"), ("", ""), ("soon", ""), ("javascript:alert(1)", ""),
+        ("javascript://a.dev/%0aalert(1)", ""), ("ftp://a.dev", ""), ("https://a.dev/\"onclick=", ""), ("https://a.dev/<b>", ""), ("two words.com", ""),
+        ("https://github.com@evil.dev", ""), ("https:///a.b", ""), ("https://a.dev\\x", ""),
+    ] { assert web_address(given) == right }
+}
+
+test "a licence GitHub doesn't recognise is not named" {
+    for (given, right) in [("MIT", "MIT"), ("NOASSERTION", ""), ("", "")] {
+        assert Entry.from_record(Record { repo: "a/b", fetched: 0, count: 1, start: 20000, daily: [1], license: given.clone() })?.license == right
+    }
+}

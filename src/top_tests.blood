@@ -1,0 +1,87 @@
+namespace bloodgit
+
+/// Noon of the 100th day of a history that starts on day 20000.
+priv const READ: i64 = 20099 * 86400 + 72000
+
+priv fn read_at(name: str, fetched: i64, daily: [u64]) -> Entry fails { Error } {
+    Entry.from_record(Record { repo: name.clone(), fetched, count: 0, start: 20000, daily: [n for n in daily] })?
+}
+
+/// Three repositories: `big` has the most stars, `fast` gained the most lately, `day` had the best day.
+priv fn trio() -> Vec<Entry> fails { Error } {
+    let entries: Vec<Entry> = []
+    for (name, first, middle, last) in [("a/big", 5000u64, 10u64, 900u64), ("a/fast", 1, 20, 0), ("a/day", 5900, 0, 1)] {
+        let daily: Vec<u64> = [first]
+        for _ in 0..98 { daily.push(middle) }
+        daily.push(last)
+        entries.push(read_at(name, READ, daily)?)
+    }
+    entries
+}
+
+priv fn names(entries: [Entry], order: Order) -> Vec<str> { [entries[p.at].repo.name() for p in ranking(entries, order)] }
+
+test "each order ranks by its own number" {
+    let all = trio()?
+    assert names(all, .Stars) == ["big", "day", "fast"]
+    assert names(all, .Gained { days: 30 }) == ["fast", "big"]
+    assert names(all, .Day) == ["day", "big", "fast"]
+}
+
+test "a period ends with the last whole day" {
+    let all = trio()?
+    assert period_of(all, 7) == (20092, 20098)
+    // The 900 stars came on the day of the reading, which wasn't over.
+    let big = ranking(all, .Gained { days: 7 })[1]
+    assert (big.value, big.best_stars, big.best_day) == (70, 10, 20092)
+    assert ranking(all, .Gained { days: 3650 })[0].value == 5000 + 98 * 10
+}
+
+test "everybody's gains are counted over the same days" {
+    // Nineteen were read two days ago, one yesterday and one long before.
+    let all: Vec<Entry> = []
+    for i in 0..19 { all.push(read_at("a/r$i", READ, [10 for _ in 0..100])?) }
+    all.push(read_at("a/fresh", READ + 86400, [if i == 99 { 500 } else { 11 } for i in 0..101])?)
+    all.push(read_at("a/stale", READ - 40 * 86400, [900 for _ in 0..60])?)
+    assert period_of(all, 7) == (20092, 20098)
+    let top = ranking(all, .Gained { days: 7 })
+    assert top.len() == 20
+    assert (all[top[0].at].repo.name(), top[0].value) == ("fresh", 77)
+}
+
+test "a ranking has at most fifty places, and equals keep their order" {
+    let many: Vec<Entry> = []
+    for i in 0..60 { many.push(entry("a/r$i", 100 + i % 2, [])?) }
+    let top = ranking(many, .Stars)
+    assert top.len() == TOP_SIZE
+    assert [p.at for p in top[0..3]] == [1u64, 3, 5]
+    assert [p.at for p in top[30..33]] == [0u64, 2, 4]
+}
+
+test "every hand-picked name is a name, and none is there twice" {
+    let seen: std.Set<str> = std.Set.new()
+    for name in PICKS { assert seen.insert(Repo.parse(name)?.key()) }
+}
+
+test "the random button prefers what opens at once" {
+    let s = shelf()
+    assert pick(s, 3) == PICKS[3]
+    assert pick(s, PICKS.len() + 3) == PICKS[3]
+    s.put(entry("x/unpicked", 1, [])?)
+    s.put(entry("neovim/neovim", 1, [])?)
+    for dice in 0..5 { assert pick(s, dice) == "neovim/neovim" }
+}
+
+test "languages are added up, and a ranking can keep to one" {
+    let all = trio()?
+    all[0] = Entry { language: "C++", ..all[0].clone() }
+    all[1] = Entry { language: "Go", ..all[1].clone() }
+    all[2] = Entry { language: "Go", ..all[2].clone() }
+    all.push(read_at("a/words", READ, [9000])?)
+    let found = tongues(all, 30)
+    assert found.len() == 2
+    assert found[0] == Tongue { name: "Go", repos: 2, stars: all[1].history.total() + all[2].history.total(), gained: 600, leader: 2 }
+    assert found[1] == Tongue { name: "C++", repos: 1, stars: all[0].history.total(), gained: 300, leader: 0 }
+    let only = ranking(all, .Stars, .Some("Go"))
+    assert [p.at for p in only] == [2, 1]
+}

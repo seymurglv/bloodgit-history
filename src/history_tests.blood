@@ -1,0 +1,92 @@
+namespace bloodgit
+
+/// The example week from GitHub's own OpenAPI description, with an older week added.
+priv const TWO_WEEKS: str = r#"[{"week":1754784000,"total":19,"days":[0,12,7,0,0,0,0]},{"week":1754179200,"total":3,"days":[1,0,0,0,0,0,2]}]"#
+/// Sunday 2025-08-03, the first day of the older week.
+priv const FIRST: i64 = 20303
+priv const LATER: i64 = 21000
+
+priv fn weeks_error(json: str) -> bool { (try parse_weeks(json)) is .Err(.BadData { .. }) }
+
+test "GitHub's weeks become one running total" {
+    let h = History.from_weeks(parse_weeks(TWO_WEEKS)?, LATER)?
+    assert h.start() == FIRST
+    assert h.end() == FIRST + 13
+    assert h.total() == 22
+    let sums = [h.by_end_of(day) for day in FIRST - 1..=h.end() + 1]
+    let want: Vec<u64> = [0, 1, 1, 1, 1, 1, 1, 3, 3, 15, 22, 22, 22, 22, 22, 22]
+    assert sums == want
+    assert h.gained(FIRST + 8, FIRST + 9) == 19
+    assert h.gained(FIRST - 5, LATER) == 22
+    assert h.gained(FIRST + 3, FIRST + 2) == 0
+}
+
+test "days to come are left out, and a star is never lost" {
+    let weeks = parse_weeks(TWO_WEEKS)?
+    assert History.from_weeks(weeks, FIRST + 11)?.end() == FIRST + 11
+    let early = History.from_weeks(weeks, FIRST + 7)?
+    assert early.end() == FIRST + 9
+    assert early.total() == 22
+}
+
+test "missing weeks count as empty" {
+    let weeks = [
+        Week { week: 1754784000, total: 1, days: [1, 0, 0, 0, 0, 0, 0] },
+        Week { week: 1754784000 - 3 * 604800, total: 2, days: [2, 0, 0, 0, 0, 0, 0] },
+    ]
+    let h = History.from_weeks(weeks, LATER)?
+    assert h.len() == 28
+    assert h.gained(h.start() + 1, h.end() - 7) == 0
+    assert h.total() == 3
+}
+
+test "days before the first star are left out" {
+    assert History.from_daily(100, [0, 0, 5, 0, 1])? == History.from_daily(102, [5, 0, 1])?
+    let none = History.from_daily(100, [0, 0, 0])?
+    assert none.start() == 102
+    assert none.total() == 0
+    let young = History.from_weeks([], 20000)?
+    assert young.start() == 20000
+    assert young.total() == 0
+}
+
+test "histories out of range are errors, not traps" {
+    let weeks = parse_weeks(TWO_WEEKS)?
+    weeks.reverse()
+    assert (try History.from_weeks(weeks, LATER)) is .Err(.BadData { .. })
+    assert (try History.from_daily(-1, [1])) is .Err(.BadData { .. })
+    assert (try History.from_daily(LAST_DAY, [1, 1])) is .Err(.BadData { .. })
+    assert (try History.from_daily(0, [])) is .Err(.BadData { .. })
+    assert (try History.from_daily(0, [std.u64.MAX, 1])) is .Err(.BadData { .. })
+}
+
+test "unexpected history JSON is an error" {
+    assert weeks_error("")
+    assert weeks_error("{\"message\":\"Not Found\"}")
+    assert weeks_error("[{\"week\":0,\"total\":1}]")
+    assert weeks_error("[{\"week\":0,\"total\":1,\"days\":[1,0,0]}]")
+    assert weeks_error("[{\"week\":0,\"total\":5,\"days\":[1,0,0,0,0,0,0]}]")
+    assert weeks_error("[{\"week\":0,\"total\":-1,\"days\":[-1,0,0,0,0,0,0]}]")
+    assert weeks_error("[{\"week\":1,\"total\":0,\"days\":[0,0,0,0,0,0,0]}]")
+    assert weeks_error("[{\"week\":9000000000000000000,\"total\":0,\"days\":[0,0,0,0,0,0,0]}]")
+    assert weeks_error("[{\"week\":0,\"total\":0,\"days\":[18446744073709551615,1,0,0,0,0,0]}]")
+}
+
+test "count JSON is parsed" {
+    assert parse_count("{\n  \"count\": 42\n}")? == 42
+    assert (try parse_count("{}")) is .Err(.BadData { .. })
+}
+
+test "any stretch of days adds up" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let daily: Vec<u64> = [rng.range_i64(0, 50).to_u64() for _ in 0..400]
+    daily[0] = 1
+    let h = History.from_daily(1000, daily)?
+    for _ in 0..50 {
+        let from = rng.range_i64(0, 399)
+        let to = rng.range_i64(from, 399)
+        let stars: u64 = 0
+        for i in from..=to { stars += daily[i.to_u64()] }
+        assert h.gained(1000 + from, 1000 + to) == stars
+    }
+}

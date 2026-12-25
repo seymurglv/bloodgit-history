@@ -1,0 +1,89 @@
+/// Notes on the biggest jumps, for the pictures that leave the site. Each stands where it hides nothing,
+/// and one that can't stand right beside its jump has a pole to it.
+namespace bloodgit
+
+/// Most notes on one picture, and the smallest share of all stars a jump needs for one, unless it is the
+/// biggest: one in 33.
+priv const NOTES: u64 = 3
+priv const SHARE: u64 = 33
+/// Most letters of a release's name.
+priv const TAG_SIZE: u64 = 24
+
+@derive(Copy)
+pub struct Space { left: f64, top: f64, right: f64, bottom: f64 }
+
+priv fn Space.new(left: f64, top: f64, wide: f64, high: f64) -> Space { Space { left, top, right: left + wide, bottom: top + high } }
+
+priv fn Space.meets(a: Space, b: Space) -> bool { a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom }
+
+/// Two rows of text, in letters of 13 and 11 pixels times `scale`.
+pub struct Note {
+    title: str,
+    detail: str,
+    scale: f64,
+    /// What the text takes, with a little air around it.
+    space: Space,
+    /// The text ends at the right of its space, because its jump is there.
+    to_left: bool,
+    pole: Option<Space>,
+}
+
+/// Whether one note, or its pole, lies on the other.
+priv fn collide(a: Note, b: Note) -> bool {
+    a.space.meets(b.space) || (a.pole is .Some(p) && p.meets(b.space)) || (b.pole is .Some(q) && q.meets(a.space))
+}
+
+/// `s` with at most `most` letters, the last one `…` if something is missing.
+priv fn cut(s: str, most: u64) -> str {
+    if s.len() <= most { s.clone() } else { "${s[0..s.floor_char_boundary(most - 1)]}…" }
+}
+
+/// What to say about a jump, without a place yet.
+priv fn note_on(j: Jump, scale: f64) -> Note {
+    let days = j.to - j.from + 1
+    let (length, start) = if days == 1 { ("a day", long_day(j.from)) } else { ("$days days", "from ${long_day(j.from)}") }
+    let title = "+${commas(j.stars)} in $length"
+    let detail = if j.release is .Some(r) { "$start, near ${cut(r.tag, TAG_SIZE)}" } else { start }
+    let wide = (std.num.max(title.len() * 13, detail.len() * 11).to_f64() * 0.57 + 8.0) * scale
+    Note { title, detail, scale, space: Space.new(0.0, 0.0, wide, 36.0 * scale), to_left: true, pole: .None }
+}
+
+/// The four places for a note on a jump in the middle of the days `from..=to`, the best first. A total
+/// never falls, so there is room up and to the left of the line and down and to the right of it. The
+/// other two are on the far side of what the line does next, or did before, at the end of a pole.
+priv fn spots(p: Plot, h: History, j: Jump, n: Note) -> Vec<Note> {
+    let (wide, high, s) = (n.space.right, n.space.bottom, n.scale)
+    let x = p.x((j.from + j.to + 1).to_f64() / 2.0)
+    let y = p.y_at(h, x)
+    let (before, after) = (x - 12.0 * s, x + 12.0 * s)
+    let over = p.y_at(h, x + 6.0 * s + wide) - 4.0 * s - high
+    let under = p.y_at(h, x - 6.0 * s - wide) + 6.0 * s
+    [
+        Note { space: Space.new(before - wide, std.f64.min(y + 4.0 * s, p.y_at(h, before) - 4.0 * s) - high, wide, high), ..n.clone() },
+        Note { space: Space.new(after, std.f64.min(y + 10.0 * s, p.bottom - 6.0 * s - high), wide, high), to_left: false, ..n.clone() },
+        Note { space: Space.new(x + 6.0 * s, over, wide, high), to_left: false, pole: .Some(Space.new(x - 1.0, over + 4.0 * s, 2.0, y - over - 4.0 * s)), ..n.clone() },
+        Note { space: Space.new(x - 6.0 * s - wide, under, wide, high), pole: .Some(Space.new(x - 1.0, y, 2.0, under + 32.0 * s - y)), ..n.clone() },
+    ]
+}
+
+/// Whether a note stays on the drawing, or a little above it, and off the line.
+priv fn fits(p: Plot, h: History, n: Note) -> bool {
+    let space = n.space
+    let inside = space.left >= p.left && space.right <= p.right && space.top >= p.top - 12.0 * n.scale && space.bottom <= p.bottom - 4.0 * n.scale
+    // The line never falls, so its height at both ends tells whether it runs through.
+    inside && (p.y_at(h, space.left) <= space.top || p.y_at(h, space.right) >= space.bottom)
+}
+
+/// Notes for the biggest jumps, each in the first place that is free.
+pub fn notes(p: Plot, h: History, jumps: [Jump], scale: f64) -> Vec<Note> {
+    let placed: Vec<Note> = []
+    for i in 0..std.num.min(jumps.len(), NOTES) {
+        if i > 0 && jumps[i].stars * SHARE < h.total() { break }
+        for n in spots(p, h, jumps[i], note_on(jumps[i], scale)) {
+            if !fits(p, h, n) || placed.any({ other => collide(n, other) }) { continue }
+            placed.push(n.clone())
+            break
+        }
+    }
+    placed
+}

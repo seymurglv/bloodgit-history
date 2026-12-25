@@ -1,0 +1,27 @@
+namespace bloodgit
+
+/// A card for a history of 400 days with 100 stars each and these bursts, given as day and stars.
+priv fn card_of(bursts: [(u64, u64)], releases: [Release]) -> str fails { Error, BadFont } {
+    let daily: Vec<u64> = [100 for _ in 0..400]
+    for (day, stars) in bursts { daily[day] = stars }
+    let named: Vec<Release> = [r.clone() for r in releases]
+    card(Entry.from_record(Record { repo: "a/b", fetched: 0, count: 0, start: 20000, daily, releases: named })?, .Dark, Font.parse(tiny_font())?)
+}
+
+test "a card says the name, the total and why it jumped" {
+    let svg = card_of([(200, 30000)], [Release { tag: "v2.0.0", day: 20199, pre: false }])?
+    for text in ["aria-label=\"Star history of a/b: 69,900 stars\"", "data:image/png;base64,", ">+30,000 in a day</text>", ">22 Apr 2025, near v2.0.0</text>"] { assert svg.contains(text) }
+}
+
+test "the pole of a note lies under the jump it leads to" {
+    // The first jump is so early and so low that there is no room beside it.
+    let svg = card_of([(30, 5000), (200, 60000)], [])?
+    let pole = svg.find("stroke-width=\"5\"") ?? 0
+    assert pole > 0 && pole < (svg.find("class=\"line") ?? 0)
+}
+
+test "the biggest jump gets a note however small it is, the others only if they matter" {
+    let svg = card_of([(100, 700), (200, 600)], [])?
+    assert times(svg, "class=\"jump\"") == 2
+    assert svg.contains("+700 in a day") && !svg.contains("+600 in a day")
+}

@@ -1,0 +1,38 @@
+namespace bloodgit
+
+priv fn accepted(text: str) -> bool { (try Repo.parse(text)).is_ok() }
+
+test "valid repository names are accepted" {
+    for text in ["anomalyco/blood", "a/b", "facebook/react", "user_corp/x", "a-b/.github", "o/a.b_c-d", "0/0"] {
+        assert accepted(text)
+    }
+    assert Repo.parse("anomalyco/blood")?.to_str() == "anomalyco/blood"
+}
+
+test "anything else is refused" {
+    for text in ["", "/", "a", "a/", "/b", "a/b/c", "a/.", "a/..", "../b", "-a/b", "a-/b", "_a/b", "a_/b", "a.b/c", "a b/c", "a/b?x=1", "a/b#c", "a/b%2f", "a/<svg>", "a/b\n", "a/b;id", "a/$(id)", "ä/b", "a/\"b"] {
+        assert !accepted(text)
+    }
+}
+
+test "name lengths stop at GitHub's limits" {
+    let owner = ""
+    for _ in 0..39 { owner.push("a") }
+    let name = ""
+    for _ in 0..100 { name.push("b") }
+    assert accepted("$owner/$name")
+    assert !accepted("${owner}a/$name")
+    assert !accepted("$owner/${name}b")
+}
+
+test "repositories that share a name are told apart by their owners" {
+    let repos = [Repo.parse(name)? for name in ["vuejs/core", "oven-sh/bun", "home-assistant/Core"]]
+    assert short_names(repos) == ["vuejs/core", "bun", "home-assistant/Core"]
+}
+
+test "names that differ only in case are one repository in one file" {
+    let repo = Repo.parse("Oven-SH/Bun")?
+    assert repo.to_str() == "Oven-SH/Bun"
+    assert repo.key() == Repo.parse("oven-sh/bun")?.key()
+    assert repo.file_name() == "oven-sh~bun.json"
+}

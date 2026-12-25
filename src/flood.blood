@@ -1,0 +1,84 @@
+/// The ink under a line, for the pictures that leave the site. The water is the page's own (`liquid/`): there
+/// the browser moves it, here the server runs it for a while and keeps where it got to.
+namespace bloodgit
+
+/// Shades of ink in a picture, from the ground to the brightest red.
+pub const SHADES: u64 = 96
+
+/// The ink on a drawing from its left to its right and from its top to its floor: how much there is at each
+/// point, 0 to 1. A point is `size` units of the drawing wide and high.
+pub struct Flood { wide: u64, high: u64, size: f64, ink: Vec<f32> }
+
+/// Lets ink run from the line of `h`, the more the faster stars came there. `cell` is the size of a cell of ink
+/// and `size` that of a point, both in units of the drawing. Around `quiet`, where words stand, it thins out.
+pub fn flood(p: Plot, h: History, theme: Theme, cell: f64, size: f64, quiet: [Space]) -> Flood {
+    let across = std.f64.ceil((p.right - p.left) / cell / 12.0).to_i64().to_u64() * 12
+    let down = std.f64.ceil((p.bottom - p.top) / cell / 3.0).to_i64().to_u64() * 3
+    // How many stars came around each place, in a window of a sixtieth of the drawing.
+    let window = std.f64.max((p.last + 1 - p.first).to_f64() / 60.0, 1.0)
+    let paces: Vec<f64> = []
+    let line: Vec<f32> = []
+    let most = 1.0
+    for i in 0..across {
+        let x = p.left + (i.to_f64() + 0.5) * cell
+        let moment = p.moment_at(x)
+        let pace = h.at(moment + window / 2.0) - h.at(moment - window / 2.0)
+        most = std.f64.max(most, pace)
+        paces.push(pace)
+        line.push(if x > p.right { down.to_f32() } else { ((p.y_at(h, x) - p.top + 1.0) / cell).to_f32() })
+    }
+    let strength: Vec<f32> = [(0.3 + 0.7 * std.f64.sqrt(std.f64.max(pace, 0.0) / most)).to_f32() for pace in paces]
+    let still = liquid.still(line, strength, down)
+    let (wide, high) = (std.f64.floor((p.right - p.left) / size).to_i64().to_u64(), std.f64.floor((p.bottom - p.top) / size).to_i64().to_u64())
+    let (whole_wide, whole_high) = (std.f64.round(across.to_f64() * cell / size).to_i64().to_u64(), std.f64.round(down.to_f64() * cell / size).to_i64().to_u64())
+    let whole = still.picture(whole_wide, whole_high, if theme == .Light { 0.3 } else { 1.0 })
+    let out = Flood { wide, high, size, ink: Vec.with_capacity(wide * high) }
+    let surface = [p.y_at(h, p.left + (col.to_f64() + 0.5) * size) for col in 0..wide]
+    for row in 0..high {
+        for col in 0..wide {
+            let (x, y) = (p.left + (col.to_f64() + 0.5) * size, p.top + (row.to_f64() + 0.5) * size)
+            let part = if y < surface[col] || row >= whole_high || col >= whole_wide { 0.0f32 } else { whole[row * whole_wide + col] }
+            if part > 0.0 { for s in quiet { part *= s.calm(x, y, 26.0).to_f32() } }
+            out.ink.push(part)
+        }
+    }
+    out
+}
+
+/// Little inside a space, and all of it `air` away.
+priv fn Space.calm(s: Space, x: f64, y: f64, air: f64) -> f64 {
+    let away = std.f64.hypot(std.f64.max(std.f64.max(s.left - x, x - s.right), 0.0), std.f64.max(std.f64.max(s.top - y, y - s.bottom), 0.0))
+    let t = std.f64.min(away / air, 1.0)
+    0.16 + 0.84 * t * t * (3.0 - 2.0 * t)
+}
+
+/// The colours of the ink, three bytes each: through dark red to one with light on it, or, on a light ground, as
+/// a dye takes the other colours out of the paper.
+pub fn shades(c: Colors, theme: Theme) -> Vec<u8> {
+    let (ground, red) = ([part.to_f64() for part in rgb_of(c.bg)], [part.to_f64() for part in rgb_of(c.series[0])])
+    // How hard the paper loses each colour, and what is left of each where the ink is thin.
+    let (taken, left): ([f64; 3], [f64; 3]) = ([1.4, 2.0, 1.8], [0.4, 0.16, 0.34])
+    let out: Vec<u8> = []
+    for i in 0..SHADES {
+        let part = i.to_f64() / (SHADES - 1).to_f64()
+        for k in 0..3 {
+            let value = if theme == .Light {
+                let deep = -std.f64.ln(1.0 - part * 0.985) / 1.9
+                ground[k] * std.f64.exp(-deep * (1.02 - red[k] / 255.0) * taken[k])
+            } else {
+                let thin = red[k] * left[k]
+                let color = thin + (red[k] * 1.15 - thin) * part
+                ground[k] + (color - ground[k]) * std.f64.min(part * 2.2, 1.0)
+            }
+            out.push(std.num.clamp(std.f64.round(value), 0.0, 255.0).to_i64().to_u8())
+        }
+    }
+    out
+}
+
+/// The ink as a PNG file on the ground of the drawing.
+pub fn Flood.png(f: Flood, c: Colors, theme: Theme) -> Vec<u8> {
+    png_of(f.wide, f.high, [shade_of(part) for part in f.ink], shades(c, theme))
+}
+
+pub fn shade_of(part: f32) -> u8 { std.f32.round(part * (SHADES - 1).to_f32()).to_u32().to_u8() }

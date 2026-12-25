@@ -1,0 +1,35 @@
+namespace bloodgit
+
+priv fn since(name: str, start: i64, daily: [u64]) -> Entry fails { Error } {
+    Entry.from_record(Record { repo: name.clone(), fetched: 0, count: 0, start, daily: [n for n in daily] })?
+}
+
+test "the days are the ends of the months, and then today" {
+    let days = era_days(parse_day("2013-03-15")?)
+    assert [iso_day(day) for day in days] == ["2012-12-31", "2013-01-31", "2013-02-28", "2013-03-15"]
+    // The end of a month that is today is there once.
+    assert [iso_day(day) for day in era_days(parse_day("2013-01-31")?)] == ["2012-12-31", "2013-01-31"]
+    assert era_days(0) == [0i64]
+}
+
+test "everybody who ever led is there, with the totals of every month since the first star" {
+    let first = parse_day("2013-01-01")?
+    let entries = [
+        since("a/late", first + 31, [900, 100])?, // February
+        since("a/never", first - 40, [1])?,
+        since("a/early", first - 40, [50, 10])?,
+        since("a/empty", first, [0])?,
+    ]
+    let days = era_days(first + 80)
+    assert climbers(entries, days, 1) == [
+        Climber { at: 0, from: 2, stars: [1000, 1000] },
+        Climber { at: 2, from: 0, stars: [60, 60, 60, 60] },
+    ]
+    assert [c.at for c in climbers(entries, days, 9)] == [0u64, 2, 1]
+    assert climbers([], era_days(0), 5).len() == 0
+    assert everybody(entries, days) == [
+        Climber { at: 0, from: 2, stars: [1000, 1000] },
+        Climber { at: 2, from: 0, stars: [60, 60, 60, 60] },
+        Climber { at: 1, from: 0, stars: [1, 1, 1, 1] },
+    ]
+}

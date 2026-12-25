@@ -1,0 +1,119 @@
+/// The background reader: the only part of the server that waits for GitHub.
+namespace bloodgit
+
+/// So often the oldest entry is read again, whether anybody asks for something or not. That keeps a
+/// shelf of some hundreds fresh within a day and leaves most of GitHub's hourly limit to visitors.
+priv const ROUND_NS: u64 = 120_000_000_000
+
+/// Deletes the record of a repository that is no longer kept under this name.
+priv fn forget(folder: str, repo: Repo) needs { std.sys.Fs, std.sys.Stdio } {
+    drop_record(folder, repo) catch {
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("$path is still there: ${kind.message()}"),
+    }
+}
+
+/// The posts about a repository. Without Hacker News the site does well, so a failure is only noted, and
+/// what is on the disk stays.
+priv fn posts_of(folder: str, repo: Repo, record: Record) -> Option<Vec<Post>> needs { HackerNews, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try { .Some(read_posts(Haunts.of(repo, record.aliases, record.homepage))?) } catch {
+        error => {
+            std.sys.Stdio.eprintln("${record.repo}: no posts from Hacker News: ${error.full_text()}")
+            saved_posts(folder, repo)
+        }
+    }
+}
+
+/// Whether the project is alive. Like the posts, it may fail without harm to the rest.
+priv fn pulse_of(folder: str, repo: Repo) -> Option<Pulse> needs { GitHub, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    if !GitHub.has_token() { return saved_pulse(folder, repo) }
+    try { .Some(ask_pulse(repo, unix_now())?) } catch {
+        error => {
+            std.sys.Stdio.eprintln("${repo.to_str()}: no activity from GitHub: ${error.full_text()}")
+            saved_pulse(folder, repo)
+        }
+    }
+}
+
+/// Reads one repository, saves it and puts it on the shelf; `false` if that failed. The lock is held
+/// only for moments, so visitors are served all the while.
+pub fn read_one(library: std.sync.Shared<std.sync.Mutex<Library>>, folder: str, repo: Repo) -> bool
+    needs { GitHub, HackerNews, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    if library.with_mutex({ mut lib => lib.call_off(repo, unix_now()) }) is .Some(until) {
+        std.sys.Stdio.eprintln("${repo.to_str()}: ${Error.Refused { until }.full_text()}")
+        return false
+    }
+    try {
+        let record = read_repo(repo, unix_now(), { done, pages => note_progress(library, repo, done, pages) })?
+        let today = Repo.parse(record.repo)?
+        record.aliases = library.with_mutex({ mut lib => lib.shelf.other_names(repo, today) })
+        record.posts = posts_of(folder, today, record)
+        record.pulse = pulse_of(folder, today)
+        let entry = Entry.from_record(record)?
+        save_record(folder, today, record) catch {
+            std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("$path is not saved: ${kind.message()}"),
+        }
+        if today.key() != repo.key() { forget(folder, repo) }
+        std.sys.Stdio.eprintln("read ${report(record)}")
+        if library.with_mutex({ mut lib => lib.bring(repo, move entry) }) is .Some(left) { forget(folder, left) }
+        true
+    } catch {
+        error => {
+            std.sys.Stdio.eprintln("${repo.to_str()}: ${error.full_text()}")
+            if error == .NotFound { forget(folder, repo) }
+            library.with_mutex({ mut lib => lib.give_up(repo, error, unix_now()) })
+            false
+        }
+    }
+}
+
+/// One line about a record: how far its days are from GitHub's own count.
+pub fn report(r: Record) -> str {
+    let days = sum(r.daily) ?? 0
+    let same = if days == r.count { "equal to" } else { "against" }
+    "${r.repo}: ${commas(days)} stars in ${r.daily.len()} days, $same GitHub's count of ${commas(r.count)}; ${r.releases.len()} releases"
+}
+
+/// Reads the repositories that are sent for, one after another, until `wanted` closes, and an old entry
+/// in between.
+pub fn read_wanted(library: std.sync.Shared<std.sync.Mutex<Library>>, wanted: std.sync.Channel<Repo>, folder: str)
+    needs { GitHub, HackerNews, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let last_round = std.sys.Clock.now()
+    loop {
+        match wanted.recv_timeout(ROUND_NS) {
+            .Ok(repo) => { let _ = read_one(library, folder, repo) }
+            .Err(.Timeout) => {}
+            .Err(_) => return,
+        }
+        // Without a token the few requests there are belong to visitors.
+        if wanted.is_closed() || !GitHub.has_token() || std.sys.Clock.now() - last_round < ROUND_NS { continue }
+        last_round = std.sys.Clock.now()
+        if library.with_mutex({ mut lib => lib.oldest(unix_now()) }) is .Some(repo) { let _ = read_one(library, folder, repo) }
+    }
+}
+
+/// Reads only the posts of every record in `folder`, for records that were made before or without them.
+/// `false` if any failed.
+pub fn read_all_posts(folder: str) -> bool needs { HackerNews, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let good = true
+    for file in std.sys.Fs.list(folder)? {
+        if !file.name.ends_with(".json") { continue }
+        try {
+            let record = read_record(std.path.join(folder, file.name))?
+            let repo = Repo.parse(record.repo)?
+            let posts = read_posts(Haunts.of(repo, record.aliases, record.homepage))?
+            std.sys.Stdio.eprintln("${record.repo}: ${plural(posts.len(), "post")}")
+            record.posts = .Some(posts)
+            save_record(folder, repo, record)?
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("$path: ${kind.message()}")
+                good = false
+            }
+            e => {
+                std.sys.Stdio.eprintln("${file.name}: ${e.full_text()}")
+                good = false
+            }
+        }
+    }
+    good
+}

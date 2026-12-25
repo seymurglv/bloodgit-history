@@ -1,0 +1,70 @@
+/// Whether a project is alive, which stars can't say: what GitHub counts besides them, and what releases
+/// do to its stars.
+namespace bloodgit
+
+/// A language and its share of the code, in thousandths.
+@derive(std.Json, Eq, Show)
+pub struct CodeShare { name: str, thousandths: u64 }
+
+/// GitHub's own counts on the day they were read.
+@derive(std.Json, Eq, Show)
+pub struct Pulse {
+    read: i64,
+    created: i64,
+    /// The day of the last push to any branch.
+    pushed: i64,
+    archived: bool,
+    forks: u64,
+    watchers: u64,
+    issues_open: u64,
+    issues_closed: u64,
+    pulls_open: u64,
+    pulls_merged: u64,
+    /// Commits in the main branch, all of them and those of the 365 days before the reading.
+    commits: u64,
+    commits_year: u64,
+    /// The biggest first, six at most.
+    languages: Vec<CodeShare>,
+}
+
+/// What a finished release does to the stars.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Lift {
+    releases: u64,
+    /// The median of the stars in the seven days from each release on.
+    week: u64,
+    /// The median of any seven days in the same time.
+    usual: u64,
+}
+
+priv const TWO_YEARS: i64 = 730
+priv const WEEK: i64 = 7
+/// Fewer releases, or a shorter time between them, and the weeks after them say nothing.
+priv const FEWEST_RELEASES: u64 = 4
+priv const SHORTEST_GAP: u64 = 14
+
+/// The lower one of the two in the middle when there are two. `of` must hold something.
+priv fn median(of: Vec<u64>) -> u64 {
+    let sorted = of.clone()
+    sorted.sort()
+    sorted[(sorted.len() - 1) / 2]
+}
+
+/// The lift of a project over the last two years up to `known`, its last whole day. `releases` are in any
+/// order, and those before the day `since` weren't read.
+pub fn lift_of(h: History, releases: [Release], since: i64, known: i64) -> Option<Lift> {
+    let to = std.num.min(known, h.end())
+    let from = std.num.max(std.num.max(h.start(), since), to - TWO_YEARS + 1)
+    let days: Vec<i64> = []
+    for r in releases { if !r.pre && !is_test_build(r.tag) && r.day >= from && r.day + WEEK - 1 <= to { days.push(r.day) } }
+    days.sort()
+    days.dedup()
+    if days.len() < FEWEST_RELEASES { return .None }
+    let gaps = [(days[i] - days[i - 1]).to_u64() for i in 1..days.len()]
+    if median(gaps) < SHORTEST_GAP { return .None }
+    .Some(Lift {
+        releases: days.len(),
+        week: median([h.gained(day, day + WEEK - 1) for day in days]),
+        usual: median([h.gained(day, day + WEEK - 1) for day in from..=to - WEEK + 1]),
+    })
+}

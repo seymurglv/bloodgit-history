@@ -1,0 +1,101 @@
+namespace bloodgit
+
+priv fn steady(start: i64, days: u64, stars: u64) -> History fails { Error } {
+    History.from_daily(start, [stars for _ in 0..days])?
+}
+
+test "a faster repository passes an older one once" {
+    let all = [steady(0, 100, 10)?, steady(50, 50, 30)?]
+    let found = overtakes(all)
+    assert found.len() == 1
+    let o = found[0]
+    // On day 75 both have 760 and 780.
+    assert (o.day, o.passer, o.passed, o.stars) == (75, 1, 0, 780)
+}
+
+test "a short lead is not an overtake" {
+    let a: Vec<u64> = [10 for _ in 0..60]
+    let b: Vec<u64> = [9 for _ in 0..60]
+    b[30] = 45
+    // The same burst 6 days later on the other side.
+    a[35] = 60
+    assert overtakes([History.from_daily(0, a)?, History.from_daily(0, b)?]).len() == 0
+}
+
+test "a tie is no lead, so the days before it don't count" {
+    // The second one passes on day 20, is level again on day 21, and leads for good from day 25.
+    let a: Vec<u64> = [if i == 21 { 11 } else { 10 } for i in 0..60]
+    let b: Vec<u64> = [if i == 0 { 9 } else if i == 20 { 12 } else if i == 25 { 11 } else { 10 } for i in 0..60]
+    assert [(o.day, o.passer) for o in overtakes([History.from_daily(0, a)?, History.from_daily(0, b)?])] == [(25i64, 1u64)]
+}
+
+test "who led before GitHub had dates isn't known" {
+    // Its 900 old stars all stand on the first day, years after most of them were given.
+    let old: Vec<u64> = [if i == 0 { 900 } else { 1 } for i in 0..800]
+    let start = ALL_DATED_FROM - 300
+    let all: Vec<History> = [steady(start - 100, 900, 2)?, History.from_daily(start, old)?]
+    assert all[1].undated() == 900
+    assert [(o.day > ALL_DATED_FROM, o.passer) for o in overtakes(all)] == [(true, 0u64)]
+    all.reverse()
+    assert [(o.day > ALL_DATED_FROM, o.passer) for o in overtakes(all)] == [(true, 1u64)]
+}
+
+test "an overtake on the first day that has dates counts, one on the day before doesn't" {
+    let old: Vec<u64> = [if i == 0 { 900 } else { 1 } for i in 0..800]
+    for (passes_on, count) in [(ALL_DATED_FROM, 1u64), (ALL_DATED_FROM - 1, 0)] {
+        let start = ALL_DATED_FROM - 100
+        let daily: Vec<u64> = [if start + i.to_i64() == passes_on { 5000 } else { 1 } for i in 0..600]
+        let found = overtakes([History.from_daily(start, daily)?, History.from_daily(ALL_DATED_FROM - 300, old)?])
+        assert found.len() == count && found.all({ o => o.day == passes_on })
+    }
+}
+
+test "everyone is compared with everyone, in order of time" {
+    let all = [steady(0, 400, 5)?, steady(10, 390, 6)?, steady(20, 380, 7)?]
+    let found = overtakes(all)
+    assert [(o.passer, o.passed) for o in found] == [(1u64, 0u64), (2, 0), (2, 1)]
+    for i in 1..found.len() { assert found[i - 1].day <= found[i].day }
+}
+
+test "a first day can pass everybody" {
+    let found = overtakes([steady(0, 100, 1)?, steady(50, 50, 5000)?])
+    assert [(o.day, o.passer, o.stars) for o in found] == [(50i64, 1u64, 5000u64)]
+}
+
+test "a history that was read earlier is not passed after its last day" {
+    // Both get 10 stars a day; the older one was read on day 99, the younger one on day 119.
+    assert overtakes([steady(0, 100, 10)?, steady(5, 115, 10)?]).len() == 0
+}
+
+test "one history or none has no overtakes" {
+    assert overtakes([]).len() == 0
+    assert overtakes([steady(0, 5, 1)?]).len() == 0
+}
+
+test "a faster one behind is about to pass, on the day the gap is made up" {
+    // 1000 against 900 stars after 100 days, ten a day against nine more than that.
+    let all = [steady(0, 100, 10)?, steady(50, 50, 18)?]
+    let found = chases(all)
+    assert found.len() == 1
+    let c = found[0]
+    // 100 stars at eight a day more: 13 days after day 99. Only the last 30 days are known of both.
+    assert (c.passer, c.passed, c.gap, c.from) == (1, 0, 100, 112)
+    assert c.to == .Some(112i64)
+}
+
+test "who isn't faster never passes, and level ones have nobody ahead" {
+    assert chases([steady(0, 100, 10)?, steady(50, 50, 10)?]).len() == 0
+    assert chases([steady(0, 100, 10)?, steady(0, 100, 10)?]).len() == 0
+}
+
+test "where one pace says never, there is no last day" {
+    // Fast for a month, slower than the other before that.
+    let burst: Vec<u64> = [if i < 370 { 1 } else { 20 } for i in 0..400]
+    let found = chases([steady(0, 400, 10)?, History.from_daily(0, burst)?])
+    assert found.len() == 1
+    assert found[0].from > 399 && found[0].to is .None
+}
+
+test "what would take over ten years isn't foretold" {
+    assert chases([steady(0, 1000, 100)?, steady(500, 500, 101)?]).len() == 0
+}

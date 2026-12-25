@@ -1,0 +1,151 @@
+/// GitHub's answers, read without GitHub.
+namespace bloodgit
+
+/// Wednesday 2026-12-23, noon.
+priv const NOW: i64 = 1798027200
+priv const TODAY: i64 = 20810
+
+/// A made-up GitHub with one repository. Star `n` was given on day `n / 3` of its life, and its old
+/// name `old/name` still works.
+priv layer Pretend(token: bool): GitHub {
+    fn has_token() -> bool { token }
+    fn get(path: str) -> str fails { Error } {
+        let weeks = 65u64
+        if path == "/repos/New/Name/stargazers/count" { return "{\"count\":${weeks * 21}}" }
+        if path == "/repos/New/Name" || path == "/repos/old/name" {
+            return "{\"full_name\":\"New/Name\",\"private\":false,\"description\":null,\"language\":\"Blood\",\"homepage\":\"\",\"license\":{\"key\":\"mit\",\"spdx_id\":\"MIT\"},\"topics\":[\"web\",\"cli\"],\"created_at\":\"2025-09-30T10:00:00Z\",\"size\":{\"kb\":[1,2]}}"
+        }
+        if path == "/repos/hidden/one" { return "{\"private\":true}" }
+        if !path.starts_with("/repos/New/Name/stargazers/history?per_page=30&page=") { fail .NotFound }
+        let page = std.num.parse_u64(path[path.len() - 1..path.len()]) ?? 0
+        let answer: Vec<Week> = []
+        for back in (page - 1) * 30..std.num.min(page * 30, weeks) {
+            // The Sunday of this week is 2026-12-20.
+            answer.push(Week { week: (TODAY - 3 - back.to_i64() * 7) * 86400, total: 21, days: [3, 3, 3, 3, 3, 3, 3] })
+        }
+        std.json.encode(answer)
+    }
+    fn ask(body: str) -> str fails { Error } {
+        if body.contains("\"owner\":\"gone\"") { return "{\"data\":{\"repository\":null},\"errors\":[{\"type\":\"NOT_FOUND\"}]}" }
+        if body.contains("\"owner\":\"hidden\"") { return "{\"data\":{\"repository\":{\"isPrivate\":true}}}" }
+        if body.contains("\"owner\":\"busy\"") { return "{\"errors\":[{\"type\":\"RATE_LIMITED\"}]}" }
+        if body.contains("openIssues") {
+            if !body.contains("\"since\":\"20") { fail .BadData { reason: "no day a year ago" } }
+            if body.contains("\"name\":\"empty\"") { return "{\"data\":{\"repository\":{\"isPrivate\":false,\"isArchived\":true,\"createdAt\":\"2025-09-30T10:00:00Z\",\"pushedAt\":null,\"forkCount\":0,\"watchers\":{\"totalCount\":0},\"openIssues\":{\"totalCount\":0},\"closedIssues\":{\"totalCount\":0},\"openPulls\":{\"totalCount\":0},\"mergedPulls\":{\"totalCount\":0},\"languages\":{\"totalSize\":0,\"edges\":[]},\"defaultBranchRef\":null}}}" }
+            return "{\"data\":{\"repository\":{\"isPrivate\":false,\"isArchived\":false,\"createdAt\":\"2025-09-30T10:00:00Z\",\"pushedAt\":\"2026-12-23T07:59:59Z\",\"forkCount\":7,\"watchers\":{\"totalCount\":3},\"openIssues\":{\"totalCount\":4},\"closedIssues\":{\"totalCount\":50},\"openPulls\":{\"totalCount\":1},\"mergedPulls\":{\"totalCount\":20},\"languages\":{\"totalSize\":3000,\"edges\":[{\"size\":2000,\"node\":{\"name\":\"Blood\"}},{\"size\":999,\"node\":{\"name\":\"C\"}},{\"size\":1,\"node\":{\"name\":\"CSS\"}}]},\"defaultBranchRef\":{\"target\":{\"all\":{\"totalCount\":900},\"year\":{\"totalCount\":80}}}}}}"
+        }
+        let second = body.contains("\"after\":\"next\"")
+        let nodes = if second { "{\"tagName\":\"v0.1.0\",\"publishedAt\":\"2025-10-01T00:00:00Z\",\"isPrerelease\":true,\"isDraft\":false}" }
+            else { "{\"tagName\":\"v1.0.0\",\"publishedAt\":\"2026-01-05T23:59:59Z\",\"isPrerelease\":false,\"isDraft\":false},{\"tagName\":\"v2\",\"publishedAt\":null,\"isPrerelease\":false,\"isDraft\":true}" }
+        "{\"data\":{\"repository\":{\"nameWithOwner\":\"New/Name\",\"description\":\"A \\\"new\\\" thing\",\"createdAt\":\"2025-09-30T10:00:00Z\",\"isPrivate\":false,\"primaryLanguage\":null,\"homepageUrl\":\"new.dev\",\"licenseInfo\":{\"spdxId\":\"MIT\"},\"repositoryTopics\":{\"nodes\":[{\"topic\":{\"name\":\"web\"}},{\"topic\":{\"name\":\"cli\"}}]},\"releases\":{\"pageInfo\":{\"hasNextPage\":${!second},\"endCursor\":\"next\"},\"nodes\":[$nodes]}}}}"
+    }
+}
+
+priv fn repo(name: str) -> Repo fails { Error } { Repo.parse(name)? }
+
+test "with a token everything is read, releases included" {
+    provide { Pretend(true) } {
+        let about = ask_about(repo("old/name")?)?
+        assert (about.name, about.description, about.language) == ("New/Name", "A \"new\" thing", "")
+        assert (about.homepage, about.license) == ("new.dev", "MIT")
+        // Two pages of releases, and the topics are there once.
+        assert about.topics == ["web", "cli"]
+        assert iso_day(about.created) == "2025-09-30"
+        // The second came out at midnight UTC, which is still the day before in California.
+        assert about.releases == [Release { tag: "v1.0.0", day: 20458, pre: false }, Release { tag: "v0.1.0", day: 20361, pre: true }]
+        assert about.releases_since == 0
+        assert (try ask_about(repo("gone/x")?)) == .Err(.NotFound)
+        assert (try ask_about(repo("hidden/one")?)) == .Err(.NotFound)
+        assert (try ask_about(repo("busy/x")?)) == .Err(.Refused { until: 0 })
+    }
+}
+
+/// A GitHub that forgets things: page 2 of 3 has only `weeks` weeks, and the count is `count`.
+priv layer Forgetful(weeks: u64, count: u64): GitHub {
+    fn has_token() -> bool { true }
+    fn ask(body: str) -> str fails { Error } {
+        let _ = body
+        "{\"data\":{\"repository\":{\"nameWithOwner\":\"a/b\",\"description\":null,\"createdAt\":\"2025-09-30T10:00:00Z\",\"isPrivate\":false,\"primaryLanguage\":null,\"homepageUrl\":null,\"licenseInfo\":null,\"repositoryTopics\":{\"nodes\":[]},\"releases\":{\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null},\"nodes\":[]}}}}"
+    }
+    fn get(path: str) -> str fails { Error } {
+        if path.ends_with("/count") { return "{\"count\":$count}" }
+        let page = std.num.parse_u64(path[path.len() - 1..path.len()]) ?? 0
+        let many = if page == 1 { 30 } else if page == 2 { weeks } else { 5 }
+        std.json.encode([Week { week: (TODAY - 3 - ((page - 1) * 30 + back).to_i64() * 7) * 86400, total: 7, days: [1, 1, 1, 1, 1, 1, 1] } for back in 0..many])
+    }
+}
+
+test "a history with a hole in it is refused, not shown" {
+    let asked = repo("a/b")?
+    provide { std.tasks.PoolTasks } {
+        provide { Forgetful(30, 455) } { assert read_repo(asked, NOW, { _, _ => {} })?.daily.len() == 455 }
+        // A short page would end the history in the middle; a high count says that weeks are missing.
+        provide { Forgetful(12, 455) } { assert (try read_repo(asked, NOW, { _, _ => {} })) is .Err(.BadData { .. }) }
+        provide { Forgetful(30, 520) } { assert (try read_repo(asked, NOW, { _, _ => {} })) is .Err(.BadData { .. }) }
+    }
+}
+
+/// A GitHub that knows the repository and has lost its stars.
+priv layer Broken: GitHub {
+    fn has_token() -> bool { false }
+    fn ask(body: str) -> str fails { Error } { let _ = body; fail .NotFound }
+    fn get(path: str) -> str fails { Error } {
+        if path != "/repos/a/b" { fail .NotFound }
+        "{\"full_name\":\"a/b\",\"private\":false,\"description\":null,\"language\":null,\"created_at\":\"2025-09-30T10:00:00Z\"}"
+    }
+}
+
+test "only a repository GitHub doesn't know is not found, not one whose stars it can't tell" {
+    provide { Broken, std.tasks.PoolTasks } {
+        assert (try read_repo(repo("a/b")?, NOW, { _, _ => () })) == .Err(.Upstream { status: 404 })
+        assert (try read_repo(repo("c/d")?, NOW, { _, _ => () })) == .Err(.NotFound)
+    }
+}
+
+test "without a token releases stay unread, and nothing is claimed about them" {
+    provide { Pretend(false) } {
+        let about = ask_about(repo("old/name")?)?
+        assert (about.name, about.description, about.language) == ("New/Name", "", "Blood")
+        assert (about.homepage, about.license) == ("", "MIT")
+        assert about.topics == ["web", "cli"]
+        assert about.releases_since == LAST_DAY
+        assert (try ask_about(repo("hidden/one")?)) == .Err(.NotFound)
+        assert (try ask_about(repo("gone/x")?)) == .Err(.NotFound)
+    }
+}
+
+test "the number of pages follows from the day a repository was created" {
+    let today = parse_day("2026-12-24")?
+    // facebook/react had 710 weeks on that day, on 24 pages.
+    assert pages_of(parse_day("2013-05-24")?, today) == 24
+    assert pages_of(today, today) == 1
+    assert pages_of(today + 3, today) == 1
+    assert pages_of(0, LAST_DAY) == 100
+}
+
+test "a renamed repository is read under its new name" {
+    provide { Pretend(true), std.tasks.PoolTasks } {
+        let heard: Vec<u64> = []
+        let record = read_repo(repo("old/name")?, NOW, { done, pages => heard.push(done * 10 + pages) })?
+        assert record.repo == "New/Name"
+        assert record.count == 65 * 21
+        // The days after today haven't come, though the week is sent whole.
+        assert record.daily.len() == 65 * 7 
+        assert heard == [3u64]
+    }
+}
+
+test "activity is read as GitHub counts it" {
+    provide { Pretend(true) } {
+        let p = ask_pulse(repo("New/Name")?, NOW)?
+        // The push came a second before midnight in California.
+        assert (p.read, p.pushed, iso_day(p.created)) == (TODAY, TODAY - 1, "2025-09-30")
+        assert [p.forks, p.watchers, p.issues_open, p.issues_closed, p.pulls_open, p.pulls_merged, p.commits, p.commits_year] == [7u64, 3, 4, 50, 1, 20, 900, 80]
+        // A third of a thousandth is no share.
+        assert p.languages == [CodeShare { name: "Blood", thousandths: 667 }, CodeShare { name: "C", thousandths: 333 }]
+        let empty = ask_pulse(repo("New/empty")?, NOW)?
+        assert empty.archived && empty.pushed == empty.created && empty.commits == 0 && empty.languages.len() == 0
+        assert (try ask_pulse(repo("busy/x")?, NOW)) == .Err(.Refused { until: 0 })
+        assert (try ask_pulse(repo("hidden/one")?, NOW)) == .Err(.NotFound)
+    }
+}

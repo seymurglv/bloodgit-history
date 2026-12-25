@@ -1,0 +1,121 @@
+/// Round numbers and dates for the edges of a chart.
+namespace bloodgit
+
+/// A label and where it stands: a number of stars on the left edge, a day on the bottom one.
+@derive(Eq, Show)
+pub struct Tick { at: i64, text: str }
+
+/// `n` with commas: `97,517`.
+pub fn commas(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// `1 star`, `2,500 stars`.
+pub fn plural(n: u64, one: str) -> str { "${commas(n)} $one${if n == 1 { "" } else { "s" }}" }
+
+/// `n` for a narrow axis, and still exact: `950`, `20K`, `97.25K`, `1.5M`. A number that would need more
+/// than two digits after the point is written out.
+pub fn compact(n: u64) -> str {
+    for (unit, name) in [(1_000_000u64, "M"), (1000u64, "K")] {
+        if n < unit || n % (unit / 100) != 0 { continue }
+        let (tenths, rest) = (n % unit / (unit / 10), n % (unit / 10) / (unit / 100))
+        let digits = if rest > 0 { ".$tenths$rest" } else if tenths > 0 { ".$tenths" } else { "" }
+        return "${commas(n / unit)}$digits$name"
+    }
+    commas(n)
+}
+
+/// The smallest of 1, 2, 2.5, 5, 10, 20, 25... that covers `span` in four steps.
+pub fn round_step(span: u64) -> u64 {
+    let power: u64 = 1
+    loop {
+        for tenths in [10u64, 20, 25, 50] {
+            let step = power * tenths / 10
+            if power * tenths % 10 == 0 && step * 4 >= span { return step }
+        }
+        power *= 10
+    }
+}
+
+/// The smallest power of ten that isn't below `n`, and never less than 10.
+pub fn next_power(n: u64) -> u64 {
+    let power: u64 = 10
+    while power < n { power *= 10 }
+    power
+}
+
+/// The stars to label from `low` to `high`, `step` apart; every power of ten if `step` is 0.
+pub fn star_ticks(low: u64, high: u64, step: u64) -> Vec<Tick> {
+    let ticks: Vec<Tick> = []
+    let at = low
+    while at <= high {
+        ticks.push(Tick { at: at.to_i64(), text: compact(at) })
+        at = if step == 0 { at * 10 } else { at + step }
+    }
+    ticks
+}
+
+/// Days between labels, for the steps that keep to whole days.
+priv const DAY_STEPS: [i64; 4] = [1, 2, 7, 14]
+priv const MONTH_STEPS: [i64; 7] = [1, 2, 3, 6, 12, 24, 60]
+
+/// Dates to label from day `first` to `last`, at least `apart` days from each other: days, months or
+/// years, whichever fits. January is written as its year.
+pub fn date_ticks(first: i64, last: i64, apart: i64) -> Vec<Tick> {
+    let ticks: Vec<Tick> = []
+    for step in DAY_STEPS {
+        if step < apart { continue }
+        let day = first
+        while day <= last {
+            let d = date_of(day)
+            ticks.push(Tick { at: day, text: "${d.day.to_u64()} ${std.time.month_short(d.month)}" })
+            day += step
+        }
+        return ticks
+    }
+    let step = MONTH_STEPS[MONTH_STEPS.len() - 1]
+    for months in MONTH_STEPS {
+        if months * 30 >= apart { step = months; break }
+    }
+    let start = date_of(first)
+    let month = start.year.to_i64() * 12 + start.month.to_i64() - 1
+    let months = 0i64
+    loop {
+        let day = month_start(first, months)
+        if day > last { break }
+        if day >= first && (month + months) % step == 0 {
+            let d = date_of(day)
+            ticks.push(Tick { at: day, text: if d.month.to_i64() == 1 || step >= 12 { "${d.year}" } else { "${std.time.month_short(d.month)}" } })
+        }
+        months += 1
+    }
+    ticks
+}
+
+/// Ages to label when the days `first..=last` of a repository's life are shown, counted from 0, at least
+/// `apart` days from each other. Years where at least two fit, else days: day 0 is `Day one`, day 6 is
+/// `Day 7`, and `Year 1` is over after 365 days.
+pub fn age_ticks(first: i64, last: i64, apart: i64) -> Vec<Tick> {
+    let ticks: Vec<Tick> = []
+    if first <= 0 { ticks.push(Tick { at: 0, text: "Day one" }) }
+    let years = last - first >= 730
+    let unit: i64 = if years { 365 } else { 1 }
+    let steps: [i64; 7] = if years { [1, 2, 5, 10, 20, 50, 100] } else { [1, 2, 7, 14, 30, 90, 180] }
+    let step = steps[steps.len() - 1]
+    for s in steps {
+        if s * unit >= apart { step = s; break }
+    }
+    let n = step
+    loop {
+        let at = if years { n * unit } else { n - 1 }
+        if at > last { return ticks }
+        if at >= first && at > 0 { ticks.push(Tick { at, text: if years { "Year $n" } else { "Day $n" } }) }
+        n += step
+    }
+}

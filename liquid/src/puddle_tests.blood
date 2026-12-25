@@ -1,0 +1,62 @@
+namespace liquid
+
+priv const PIECES: u64 = 60
+
+priv fn ground() -> Ground { Ground { x: 0.0, y: 100.0, step: 8.0, most: 16.0 } }
+priv fn no_hand() -> Touch { Touch { x: 0.0, y: 0.0, u: 0.0, v: 0.0, on: false, floor: 200.0 } }
+priv fn dry() -> Vec<f32> { [0.0 for _ in 0..PIECES] }
+priv fn sum(all: [f32]) -> f32 {
+    let whole: f32 = 0.0
+    for v in all { whole += v }
+    whole
+}
+
+test "a drop makes a puddle where it falls" {
+    let (deep, wave, rate) = (dry(), dry(), dry())
+    let drops: Vec<f32> = [240.0, 99.0, 0.0, 500.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    puddle(mut deep, mut wave, mut rate, mut drops, no_hand(), ground(), 0.016)
+    assert deep[30] > 2.0
+    assert deep[10] == 0.0
+}
+
+test "a high puddle spreads, and no blood is lost" {
+    let (deep, wave, rate) = (dry(), dry(), dry())
+    let drops = dry()
+    for i in 28..32 { deep[i] = 14.0 }
+    for _ in 0..600 { puddle(mut deep, mut wave, mut rate, mut drops, no_hand(), ground(), 0.016) }
+    assert deep[30] < 10.0
+    assert deep[26] > 0.5
+    assert deep[2] == 0.0
+    assert std.f32.abs(sum(deep) - 56.0) < 0.1
+}
+
+test "a wave runs over a puddle and dies down" {
+    let (deep, wave, rate) = ([10.0f32 for _ in 0..PIECES], dry(), dry())
+    let drops = dry()
+    rate[5] = -200.0
+    let far: f32 = 0.0
+    for _ in 0..90 {
+        puddle(mut deep, mut wave, mut rate, mut drops, no_hand(), ground(), 0.016)
+        far = std.f32.max(far, std.f32.abs(wave[45]))
+    }
+    assert far > 0.03
+    let lively: f32 = 0.0
+    for _ in 0..900 { lively = puddle(mut deep, mut wave, mut rate, mut drops, no_hand(), ground(), 0.016) }
+    assert lively < 0.2
+}
+
+test "the ground takes no more than there is room for" {
+    let (deep, wave, rate) = ([16.0f32 for _ in 0..PIECES], dry(), dry())
+    let drops: Vec<f32> = [240.0, 99.0, 0.0, 500.0, 5.0]
+    puddle(mut deep, mut wave, mut rate, mut drops, no_hand(), ground(), 0.016)
+    assert std.f32.abs(sum(deep) - 960.0) < 0.1
+}
+
+test "puddles are drawn on the ground, not below it" {
+    let (deep, wave) = (dry(), dry())
+    for i in 10..20 { deep[i] = 8.0 }
+    let out: Vec<f32> = [0.0 for _ in 0..PIECES * STROKE]
+    let count = puddles_drawn(deep, wave, ground(), mut out)
+    assert count == 11
+    for n in 0..count { assert out[n * STROKE + 1] - out[n * STROKE + 2] <= 100.01 }
+}

@@ -1,0 +1,40 @@
+namespace liquid
+
+/// Days 100..200 over pixels 50..450, and 0..1000 stars from pixel 300 up to pixel 100.
+priv const PLAIN: View = View { from: 100.0, to: 200.0, left: 50.0, right: 450.0, top: 100.0, bottom: 300.0, low: 0.0, high: 1000.0, log: 0.0, floor: 1.0, daily: 0.0, end: 200.0, cell: 4.0 }
+
+/// The places of a thousand stars that came one after another over the hundred days, below `line`.
+priv fn thousand(v: View, line: f32) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+    let days = [100.0 + i.to_f32() * 0.1 for i in 0..1000]
+    let chance = [((i * 7919) % 1000).to_f32() / 1000.0 for i in 0..1000]
+    let x: Vec<f32> = [0.0f32 for _ in 0..1000]
+    let y: Vec<f32> = [0.0f32 for _ in 0..1000]
+    places(mut x, mut y, days, chance, [line for _ in 0..500], 1.0, v)
+    (move x, move y, move days)
+}
+
+test "star n stands at height n, and never before the day that brought it" {
+    let (x, y, days) = thousand(PLAIN, 200.0)
+    for i in 0..1000 {
+        let height = (300.0 - y[i] * 4.0) / 200.0 * 1000.0
+        assert std.f32.abs(height - (i.to_f32() + 0.5)) < 0.05
+        let day = 100.0 + (x[i] * 4.0 - 50.0) / 4.0
+        assert day >= days[i] - 0.01 && day <= 200.01
+    }
+}
+
+test "on a logarithmic scale every ten times is as high as the last" {
+    let (_, y, _) = thousand(View { log: 1.0, ..PLAIN }, 200.0)
+    let first = y[0]
+    assert std.f32.abs(first * 4.0 - 300.0) < 0.01
+    assert std.f32.abs((y[9] - y[99]) - (y[99] - y[999])) < 0.6
+    for i in 1..1000 { assert y[i] <= y[i - 1] }
+}
+
+test "a drop of stars per day is on its own day and under the line" {
+    let (x, y, days) = thousand(View { daily: 1.0, ..PLAIN }, 180.0)
+    for i in 0..1000 {
+        assert std.f32.abs(100.0 + (x[i] * 4.0 - 50.0) / 4.0 - days[i]) < 0.01
+        assert y[i] * 4.0 >= 179.99 && y[i] * 4.0 <= 300.01
+    }
+}

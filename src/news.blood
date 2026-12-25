@@ -1,0 +1,155 @@
+/// Posts on Hacker News about a repository, and which of them stand beside a jump in stars.
+namespace bloodgit
+
+/// The one place that reaches Hacker News, so tests can stand in for it.
+pub shareable service HackerNews {
+    /// The body of `GET https://hn.algolia.com{path}`, the search Hacker News itself links to.
+    fn search(path: str) -> str fails { Error }
+}
+
+/// A post as it was when it was read.
+@derive(std.Json, Eq, Show)
+pub struct Post {
+    id: u64,
+    title: str,
+    /// What it links to.
+    link: str,
+    points: u64,
+    comments: u64,
+    /// The day it was posted, by GitHub's calendar like the stars around it.
+    day: i64,
+}
+
+/// Hardly anybody saw a post with fewer points.
+priv const FEWEST_POINTS: u64 = 10
+/// Most posts named beside one jump.
+pub const MOST_POSTS: u64 = 3
+
+/// An address as it is compared: in small letters, without the scheme, `www.`, a slash at the end and
+/// whatever follows the path.
+priv fn bare_address(url: str) -> str {
+    let low = std.text.ascii_lower_str(url)
+    let scheme: Option<u64> = try low.find("://")
+    let from = if scheme is .Some(at) { at + 3 } else { 0 }
+    if low[from..low.len()].starts_with("www.") { from += 4 }
+    let to = from
+    while to < low.len() && low.byte(to) != '?' && low.byte(to) != '#' { to += 1 }
+    while to > from && low.byte(to - 1) == '/' { to -= 1 }
+    low[from..to].clone()
+}
+
+priv fn host_of(address: str) -> str { address[0..address.find("/") ?? address.len()].clone() }
+
+/// The name in a host: `bun` in `bun.sh`, `gitea` in `docs.gitea.io`.
+priv fn name_in(host: str) -> str {
+    let parts = host.split(".")
+    if parts.len() < 2 { "" } else { parts[parts.len() - 2].clone() }
+}
+
+/// Whether `address` is `place` or a page below it.
+priv fn is_under(address: str, place: str) -> bool {
+    address.starts_with(place) && (address.len() == place.len() || address.byte(place.len()) == '/')
+}
+
+/// Whether a title starts by naming the project and then says something about it: `Bun: ...`, `Bun v1.0`,
+/// but not `Bun recipes`.
+priv fn is_titled(title: str, name: str) -> bool {
+    let low = std.text.ascii_lower_str(title)
+    let from = if low.starts_with("show hn: ") { 9u64 } else { 0 }
+    if !low[from..low.len()].starts_with(name) { return false }
+    let rest = low[from + name.len()..low.len()]
+    if rest == "" || [":", ",", " (", " - ", " – ", " — "].any({ sign => rest.starts_with(sign) }) { return true }
+    let digit: u64 = if rest.starts_with(" v") { 2 } else { 1 }
+    rest.starts_with(" ") && digit < rest.len() && rest.byte(digit) >= '0' && rest.byte(digit) <= '9'
+}
+
+/// Where the posts about a repository lead: to one of its names on GitHub, or to its homepage.
+@derive(Eq, Show)
+pub struct Haunts {
+    priv names: Vec<str>,
+    /// Empty when a homepage is missing, or is no place of the project's own.
+    priv site: str,
+    /// The name of the project when its site is called the same. Such projects move from one ending to
+    /// another, as Bun did from `bun.sh` to `bun.com`, and their old posts still lead to the old one.
+    priv brand: str,
+}
+
+pub fn Haunts.of(repo: Repo, aliases: [str], homepage: str) -> Haunts {
+    let names: Vec<str> = ["github.com/${repo.key()}"]
+    for name in aliases { names.push("github.com/${std.text.ascii_lower_str(name)}") }
+    let url = web_address(homepage)
+    let site = bare_address(url)
+    // What tells pages of one address apart by `?` can be anybody's, and GitHub is everybody's.
+    if url.contains("?") || is_under(site, "github.com") { site = "" }
+    let name = std.text.ascii_lower_str(repo.name())
+    Haunts { names, brand: if name_in(site) == name { name } else { "" }, site }
+}
+
+/// Whether a post is about the project. Titles alone don't count: many a project is called like a thing.
+pub fn Haunts.know(h: Haunts, title: str, link: str) -> bool {
+    let address = bare_address(link)
+    if h.names.any({ name => is_under(address, name) }) { return true }
+    if h.site == "" { return false }
+    let host = host_of(address)
+    is_under(address, h.site) || host.ends_with(".${h.site}") || (h.brand != "" && name_in(host) == h.brand && is_titled(title, h.brand))
+}
+
+/// The path of a search for `words` in the links or the titles of posts, the best known first.
+priv fn search_path(words: str, part: str) -> str {
+    let path = "/api/v1/search?tags=story&hitsPerPage=1000&typoTolerance=false&numericFilters=points%3E%3D$FEWEST_POINTS&attributesToHighlight=&attributesToRetrieve=title,url,points,num_comments,created_at_i&restrictSearchableAttributes=$part&query="
+    std.enc.push_percent(mut path, words, .Component)
+    path
+}
+
+/// The posts in one answer that link somewhere.
+priv fn parse_posts(json: str) -> Vec<Post> fails { Error } {
+    try {
+        let posts: Vec<Post> = []
+        let hits = std.json.Cursor.new(json).field("hits")?
+        while hits.next_elem()? is .Some(hit) {
+            let link = text_or_empty(hit, "url")?
+            let .Some(day) = github_day(std.num.max(hit.field("created_at_i")?.as_i64()?, 0)) else { continue }
+            let id = std.num.parse_u64(hit.field("objectID")?.as_str()?) ?? 0
+            if link == "" || id == 0 { continue }
+            posts.push(Post { id, title: text_or_empty(hit, "title")?, link, points: hit.u64_or("points", 0)?, comments: hit.u64_or("num_comments", 0)?, day })
+        }
+        posts
+    } catch { std.json.Bad { at, .. } => fail .BadData { reason: "posts are not the expected JSON at byte $at" } }
+}
+
+/// Every post about a project, the oldest first.
+pub fn read_posts(h: Haunts) -> Vec<Post> needs { HackerNews, std.tasks.Tasks } fails { Error } {
+    let paths = [search_path(name, "url") for name in h.names]
+    if h.site != "" { paths.push(search_path(h.site, "url")) }
+    if h.brand != "" { paths.push(search_path(h.brand, "title")) }
+    let answers: Vec<Result<str, Error>> = scope {
+        let asked: Vec<std.tasks.Task<str, Error>> = Vec.new_linear()
+        for path in paths { asked.push_linear(fork { HackerNews.search(path)? }) }
+        let answers: Vec<Result<str, Error>> = []
+        for task in move asked { answers.push(std.tasks.Task.join(move task)) }
+        answers
+    }
+    let posts: Vec<Post> = []
+    for answer in answers {
+        for post in parse_posts(answer.clone()?)? {
+            if h.know(post.title, post.link) { posts.push(post.clone()) }
+        }
+    }
+    posts.sort_by({ (a: Post, b: Post) -> Ordering => a.id.cmp(b.id) })
+    posts.dedup()
+    posts
+}
+
+/// The posts to name beside a rise in stars from day `from` to its peak on day `to`: the ones with the most
+/// points, from the same days as a release ([[release_beside]]). Of several about one page, the best known.
+pub fn posts_beside(posts: [Post], from: i64, to: i64) -> Vec<Post> {
+    let near: Vec<Post> = []
+    for p in posts { if p.day >= from - DAYS_BEFORE && p.day <= to { near.push(p.clone()) } }
+    near.sort_by({ (a: Post, b: Post) -> Ordering => b.points.cmp(a.points) })
+    let found: Vec<Post> = []
+    for p in near {
+        if found.len() == MOST_POSTS { break }
+        if !found.any({ better => bare_address(better.link) == bare_address(p.link) }) { found.push(p.clone()) }
+    }
+    found
+}

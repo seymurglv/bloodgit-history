@@ -1,0 +1,145 @@
+/// What a history says: its best day, how few days brought half of the stars, and its jumps.
+namespace bloodgit
+
+/// A day belongs to a jump when it brings at least this many times the usual number of stars.
+pub const JUMP_TIMES: u64 = 4
+/// The usual number is the median of the days from 60 to 4 days back. The last days are left out so
+/// that the rise itself doesn't count as usual.
+priv const USUAL_FROM: i64 = 60
+priv const USUAL_UNTIL: i64 = 4
+/// Until there are 60 days to look back on, the median of days 11 to 60 stands in: a launch is over by
+/// then.
+priv const LAUNCH: i64 = 10
+/// With fewer days than this nothing is usual yet, and there are no jumps.
+priv const TOO_YOUNG: u64 = 30
+/// Quiet days that don't end a jump.
+priv const JUMP_PAUSE: i64 = 4
+priv const MOST_JUMPS: u64 = 9
+
+/// A run of days that brought far more stars than usual.
+@derive(Eq, Show)
+pub struct Jump { from: i64, to: i64, stars: u64, release: Option<Release>, posts: Vec<Post> = [] }
+
+@derive(Eq, Show)
+pub struct Insight {
+    best_day: i64,
+    best_stars: u64,
+    /// The release beside the best day.
+    best_release: Option<Release>,
+    /// The posts on Hacker News beside the best day.
+    best_posts: Vec<Post> = [],
+    /// How few days brought half of all stars; 0 when there is nothing to halve.
+    half_days: u64,
+    /// Stars without a date. They count for the total and for nothing else here.
+    undated: u64,
+    too_young: bool,
+    /// Fewest stars a day needs to belong to a jump.
+    jump_floor: u64,
+    /// The biggest jumps, biggest first.
+    jumps: Vec<Jump>,
+}
+
+/// The day between `from` and `to` that brought the most stars, the earliest of equals.
+pub fn History.best(h: History, from: i64, to: i64) -> (i64, u64) {
+    let best = (std.num.max(from, h.start()), 0u64)
+    for day in std.num.max(from, h.start())..=std.num.min(to, h.end()) {
+        if h.on(day) > best.1 { best = (day, h.on(day)) }
+    }
+    best
+}
+
+/// The stars of the days `from..=to`, the smallest number first.
+pub fn sorted_days(h: History, from: i64, to: i64) -> Vec<u64> {
+    let days = [h.on(day) for day in from..=std.num.min(to, h.end())]
+    days.sort()
+    days
+}
+
+/// How few of the days from `first` on brought half of all stars. 0 when there are fewer than two stars,
+/// or when so many have no date that those days hold less than half.
+priv fn half_days(h: History, first: i64) -> u64 {
+    let half = h.total() - h.total() / 2
+    if h.total() < 2 || h.gained(first, h.end()) < half { return 0 }
+    let days = sorted_days(h, first, h.end())
+    let stars: u64 = 0
+    let used: u64 = 0
+    while stars < half {
+        used += 1
+        stars += days[days.len() - used]
+    }
+    used
+}
+
+/// Small repositories have jumps too, so the floor follows the size between 10 and 120 stars a day.
+priv fn jump_floor(total: u64) -> u64 { std.num.clamp(total / 100, 10, 120) }
+
+/// Adds `x` to a sorted list, which stays sorted.
+priv fn put_sorted(mut xs: Vec<u64>, x: u64) {
+    xs.push(x)
+    let at = xs.len() - 1
+    while at > 0 && xs[at - 1] > xs[at] {
+        xs.swap(at - 1, at)
+        at -= 1
+    }
+}
+
+priv fn take_sorted(mut xs: Vec<u64>, x: u64) {
+    if xs.find_index({ y => y == x }) is .Some(at) { let _ = xs.remove(at) ?? x }
+}
+
+/// The median of a sorted list, rounded up to a whole star.
+priv fn median_of(xs: [u64]) -> u64 { (xs[(xs.len() - 1) / 2] + xs[xs.len() / 2] + 1) / 2 }
+
+/// Every jump from day `first` on, in order of time. The days that say what is usual slide along in
+/// `usual`.
+priv fn find_jumps(h: History, first: i64, floor: u64) -> Vec<Jump> {
+    let start = h.start()
+    let jumps: Vec<Jump> = []
+    let usual: Vec<u64> = []
+    let median = median_of(sorted_days(h, start + LAUNCH, start + USUAL_FROM - 1))
+    for day in start..=h.end() {
+        let (joins, leaves) = (day - USUAL_UNTIL, day - USUAL_FROM - 1)
+        if joins >= start { put_sorted(mut usual, h.on(joins)) }
+        if leaves >= start { take_sorted(mut usual, h.on(leaves)) }
+        if day >= start + USUAL_FROM { median = median_of(usual) }
+        let least = std.num.max(floor, JUMP_TIMES * median)
+        if day < first || h.on(day) < least { continue }
+        let last = jumps.len()
+        if last > 0 && day - jumps[last - 1].to - 1 <= JUMP_PAUSE {
+            jumps[last - 1].to = day
+        } else {
+            jumps.push(Jump { from: day, to: day, stars: 0, release: .None })
+        }
+    }
+    for j in mut jumps { j.stars = h.gained(j.from, j.to) }
+    jumps
+}
+
+/// `project` is the repository's name without its owner.
+pub fn Insight.of(h: History, releases: [Release], project: str) -> Insight {
+    let undated = h.undated()
+    let first = if undated > 0 { h.start() + 1 } else { h.start() }
+    let (best_day, best_stars) = h.best(first, h.end())
+    let too_young = h.len() < TOO_YOUNG
+    let floor = jump_floor(h.total())
+    let jumps = if too_young { [] } else { find_jumps(h, first, floor) }
+    jumps.sort_by({ (a: Jump, b: Jump) -> Ordering => b.stars.cmp(a.stars) })
+    jumps.truncate(MOST_JUMPS)
+    for j in mut jumps { j.release = release_beside(releases, project, j.from, h.best(j.from, j.to).0) }
+    Insight {
+        best_day,
+        best_stars,
+        best_release: release_beside(releases, project, best_day, best_day),
+        half_days: half_days(h, first),
+        undated,
+        too_young,
+        jump_floor: floor,
+        jumps,
+    }
+}
+
+/// Names the posts beside the best day and beside every jump.
+pub fn Insight.add_posts(mut found: Insight, h: History, posts: [Post]) {
+    found.best_posts = posts_beside(posts, found.best_day, found.best_day)
+    for j in mut found.jumps { j.posts = posts_beside(posts, j.from, h.best(j.from, j.to).0) }
+}

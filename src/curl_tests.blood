@@ -1,0 +1,29 @@
+namespace bloodgit
+
+test "curl's answer is split into body and status" {
+    assert read_answer("[]\n200 4999 1797000000")? == "[]"
+    assert read_answer("{\n \"a\": 1\n}\n\n200 1 2")? == "{\n \"a\": 1\n}\n"
+    assert (try read_answer("{}\n404 59 1797000000")) == .Err(.NotFound)
+    assert (try read_answer("{}\n401 59 1797000000")) == .Err(.BadToken)
+    assert (try read_answer("{}\n500 59 1797000000")) == .Err(.Upstream { status: 500 })
+    assert (try read_answer("{}\nwhat")) == .Err(.Upstream { status: 0 })
+    assert (try read_answer("")) is .Err(.Transport { .. })
+}
+
+test "a refusal says when to come back only if the limit is used up" {
+    assert (try read_answer("{}\n403 0 1797000000")) == .Err(.Refused { until: 1797000000 })
+    assert (try read_answer("{}\n429 0 1797000000")) == .Err(.Refused { until: 1797000000 })
+    assert (try read_answer("{}\n403 4000 1797000000")) == .Err(.Refused { until: 0 })
+    assert (try read_answer("{}\n403  ")) == .Err(.Refused { until: 0 })
+    for never in ["9223372036854775807", "-5"] { assert (try read_answer("{}\n403 0 $never")) == .Err(.Refused { until: 0 }) }
+}
+
+test "curl gets the address and the body as one argument each, and the token by name only" {
+    let args = curl_args("https://api.github.com/graphql", .Some("{\"a\": \"b c\"}"), true)
+    assert args[args.len() - 1] == "https://api.github.com/graphql"
+    assert args[args.len() - 2] == "{\"a\": \"b c\"}"
+    assert args.contains("%GITHUB_TOKEN")
+    assert args.contains("=https")
+    let plain = curl_args("https://hn.algolia.com/x", .None, false)
+    assert !plain.contains("%GITHUB_TOKEN") && !plain.contains("--data-raw") && !plain.contains("Accept: application/vnd.github+json")
+}

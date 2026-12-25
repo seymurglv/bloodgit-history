@@ -1,0 +1,31 @@
+namespace bloodgit
+
+/// The names found for `typed`, in order.
+priv fn found_names(entries: [Entry], typed: str) -> str {
+    std.text.join([entries[at].repo.name() for at in search(entries, typed)], " ")
+}
+
+test "the best fit comes first, then the most stars" {
+    let entries: Vec<Entry> = []
+    for (name, stars) in [("ubuntu/ubuntu", 9000u64), ("bundler/Bundler", 50), ("bunny/x", 70), ("oven-sh/bun", 100), ("a/bun-tools", 60), ("vuejs/vue", 1)] {
+        entries.push(entry(name, stars, [])?)
+    }
+    assert found_names(entries, "bun") == "bun bun-tools Bundler x ubuntu"
+    assert found_names(entries, " OVEN-sh/b ") == "bun"
+    assert found_names(entries, "oven-sh/bun") == "bun"
+    assert found_names(entries, "nothing") == ""
+    assert found_names(entries, "") == "" && found_names(entries, "  ") == ""
+}
+
+test "a repository is found by a name it had before" {
+    let entries = [entry("react/react", 9, ["facebook/react"])?, entry("facebook/lexical", 5, [])?]
+    assert [entries[at].repo.to_str() for at in search(entries, "facebook")] == ["react/react", "facebook/lexical"]
+}
+
+test "an answer holds at most eight names" {
+    let entries: Vec<Entry> = []
+    for i in 0..30 { entries.push(entry("a/lib$i", i + 1, [])?) }
+    let found = search(entries, "lib")
+    assert found.len() == FOUND_SIZE
+    assert found[0] == 29
+}

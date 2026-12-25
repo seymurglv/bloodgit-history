@@ -1,0 +1,95 @@
+/// Overtakes: the days one repository passed another and stayed ahead, and those that seem to be coming.
+namespace bloodgit
+
+/// A lead that ends sooner than this many days is not an overtake.
+pub const LEAD_DAYS: i64 = 7
+
+/// `passer` and `passed` are positions in the list that was compared; `stars` is what the passer
+/// had at the end of that day.
+@derive(Copy, Eq, Show)
+pub struct Overtake { day: i64, passer: u64, passed: u64, stars: u64 }
+
+/// Who leads after `day`: `true` for `a`, `.None` for a tie.
+priv fn leader(a: History, b: History, day: i64) -> Option<bool> {
+    let (x, y) = (a.by_end_of(day), b.by_end_of(day))
+    if x == y { .None } else { .Some(x > y) }
+}
+
+/// The overtakes between `all[a]` and `all[b]`, from the day before the younger one's first star, when
+/// the older one led, to the last day known of both. A change of lead counts from its first day, once
+/// it has lasted [[LEAD_DAYS]] without a tie.
+priv fn between(all: [History], a: u64, b: u64, mut found: Vec<Overtake>) {
+    let ahead: Option<bool> = .None
+    let since: Option<i64> = .None
+    let first = std.num.max(all[a].start(), all[b].start()) - 1
+    // Stars without a date stand on a day that wasn't theirs, so who led isn't known until the last evening
+    // before the dates began.
+    if all[a].undated() + all[b].undated() > 0 { first = std.num.max(first, ALL_DATED_FROM - 1) }
+    for day in first..=std.num.min(all[a].end(), all[b].end()) {
+        let .Some(now) = leader(all[a], all[b], day) else {
+            since = .None
+            continue
+        }
+        if ahead is .None { ahead = .Some(now) }
+        if ahead == .Some(now) {
+            since = .None
+            continue
+        }
+        let began = since ?? day
+        since = .Some(began)
+        if day - began + 1 >= LEAD_DAYS {
+            let (passer, passed) = if now { (a, b) } else { (b, a) }
+            found.push(Overtake { day: began, passer, passed, stars: all[passer].by_end_of(began) })
+            ahead = .Some(now)
+            since = .None
+        }
+    }
+}
+
+/// Who is about to pass whom: `gap` stars are still between them, and the lead would change between these days if
+/// both went on as in the last 30, 90 or 365 days. `to` is `.None` where one of these says never, or not in ten years.
+@derive(Copy, Eq, Show)
+pub struct Chase { passer: u64, passed: u64, gap: u64, from: i64, to: Option<i64> }
+
+/// The days until the one behind has made up `gap`, by the pace of the last `days` days.
+priv fn catch_up(behind: History, ahead: History, gap: u64, days: i64) -> Option<f64> {
+    if days.to_u64() > std.num.min(behind.len(), ahead.len()) { return .None }
+    let (fast, slow) = (behind.lately(days), ahead.lately(days))
+    if fast <= slow { return .Some(std.f64.INFINITY) }
+    .Some(gap.to_f64() * days.to_f64() / (fast - slow).to_f64())
+}
+
+priv fn chase(all: [History], behind: u64, ahead: u64) -> Option<Chase> {
+    let gap = all[ahead].total() - all[behind].total()
+    let (soon, late): (f64, f64) = (std.f64.INFINITY, 0.0)
+    for days in [30i64, 90, 365] {
+        let .Some(wait) = catch_up(all[behind], all[ahead], gap, days) else { continue }
+        soon = std.f64.min(soon, wait)
+        late = std.f64.max(late, wait)
+    }
+    let .Some(from) = day_after(all[behind], soon) else { return .None }
+    .Some(Chase { passer: behind, passed: ahead, gap, from, to: day_after(all[behind], late) })
+}
+
+/// Every overtake that is coming, the nearest first. Two that are level have no one ahead.
+pub fn chases(all: [History]) -> Vec<Chase> {
+    let found: Vec<Chase> = []
+    for a in 0..all.len() {
+        for b in 0..all.len() {
+            if all[a].total() >= all[b].total() { continue }
+            if chase(all, a, b) is .Some(c) { found.push(c) }
+        }
+    }
+    found.sort_by({ (x: Chase, y: Chase) -> Ordering => x.from.cmp(y.from) })
+    found
+}
+
+/// Every overtake between any two of the histories, in order of time.
+pub fn overtakes(all: [History]) -> Vec<Overtake> {
+    let found: Vec<Overtake> = []
+    for a in 0..all.len() {
+        for b in a + 1..all.len() { between(all, a, b, mut found) }
+    }
+    found.sort_by({ (x: Overtake, y: Overtake) -> Ordering => x.day.cmp(y.day) })
+    found
+}

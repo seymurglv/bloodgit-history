@@ -1,0 +1,149 @@
+namespace bloodgit
+
+test "what the reader brings is on the shelf, on the disk and there after a restart" {
+    provide { Pretend(true), Talk, std.sys.MemFs, std.tasks.PoolTasks, std.sys.Stdio.Null, std.sys.Clock.Live } {
+        let shared = std.sync.Shared.new_mutex(library())
+        defer std.sync.Shared.release_mutex(move shared)
+        let wanted: std.sync.Channel<Repo> = std.sync.Channel.new(4)
+        defer std.sync.Channel.release(move wanted)
+        let old = Repo.parse("old/name")?
+        let gone = Repo.parse("gone/one")?
+        provide { Queue(wanted) } {
+            for repo in [old.clone(), gone.clone()] {
+                assert shared.with_mutex({ mut lib => try lib.get(repo, unix_now()) }) == .Err(.Pending { done: 0, pages: 0 })
+            }
+        }
+        std.sync.Channel.close(wanted)
+        read_wanted(shared, wanted, "shelf")
+        provide { Offline } {
+            assert shared.with_mutex({ mut lib => try lib.get(old, unix_now()) }) == .Ok(0)
+            assert shared.with_mutex({ mut lib => try lib.get(gone, unix_now()) }) == .Err(.NotFound)
+        }
+        assert !std.sys.Fs.exists("shelf/old~name.json")?
+        std.sys.write_text("shelf/broken~file.json", "{\"repo\":")?
+        std.sys.write_text("shelf/notes.txt", "not a record")?
+        let again = library()
+        load_records("shelf", mut again.shelf)?
+        assert again.shelf.entries().len() == 1
+        assert again.shelf.find(old) is .Some(_)
+        assert again.shelf.entries()[0].repo.to_str() == "New/Name"
+    }
+}
+
+test "a repository that got a new name moves, on the shelf and on the disk" {
+    provide { Pretend(true), Talk, std.sys.MemFs, std.tasks.PoolTasks, std.sys.Stdio.Null, std.sys.Clock.Live } {
+        let old = Repo.parse("old/name")?
+        let before = Record { repo: "old/name", fetched: 5, count: 1, start: 20000, daily: [1], aliases: ["very/old"] }
+        save_record("shelf", old, before)?
+        let lib = library()
+        lib.shelf.put(Entry.from_record(before)?)
+        let shared = std.sync.Shared.new_mutex(move lib)
+        defer std.sync.Shared.release_mutex(move shared)
+        assert read_one(shared, "shelf", old)
+        assert !read_one(shared, "shelf", Repo.parse("gone/one")?)
+        assert !std.sys.Fs.exists("shelf/old~name.json")?
+        // Posts that link to the old name count, and the site is asked for by the homepage GitHub gave.
+        assert [p.id for p in saved_posts("shelf", Repo.parse("new/name")?) ?? []] == [1u64, 2, 3]
+        let again = library()
+        load_records("shelf", mut again.shelf)?
+        for name in ["new/name", "old/name", "very/old"] { assert stars(again.shelf, name)? == .Some(65 * 21) }
+    }
+}
+
+/// A GitHub without stars. It notes whose repositories it is asked about and closes the reader's door when
+/// that is `last`.
+priv layer Closing(token: bool, wanted: std.sync.Channel<Repo>, asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): GitHub {
+    fn has_token() -> bool { token }
+    fn get(path: str) -> str fails { Error } { note(path, wanted, asked); fail .NotFound }
+    fn ask(body: str) -> str fails { Error } { note(body, wanted, asked); fail .NotFound }
+}
+
+priv fn note(question: str, wanted: std.sync.Channel<Repo>, asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>) {
+    for owner in ["old", "first", "more", "last"] {
+        if !question.contains("\"owner\":\"$owner\"") && !question.contains("/repos/$owner/") { continue }
+        asked.with_mutex({ mut all => all.push(owner.clone()) })
+        if owner == "last" { std.sync.Channel.close(wanted) }
+    }
+}
+
+/// Whose repositories are read, in order, when visitors want `names`, the shelf holds nine old entries and
+/// every look at the clock takes `step` seconds.
+priv fn read_in_order(names: [str], token: bool, step: i64) -> Vec<str> needs { std.tasks.Tasks } fails { Error } {
+    let wanted: std.sync.Channel<Repo> = std.sync.Channel.new(16)
+    defer std.sync.Channel.release(move wanted)
+    let asked = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move asked)
+    provide { Closing(token, wanted, asked), Silent, std.sys.MemFs, std.sys.Stdio.Null, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: NOW * 1_000_000_000 })
+        std.sys.Clock.Test.set_step(std.time.Duration { ns: step * 1_000_000_000 })
+        let lib = library()
+        for i in 1..=9 { lib.shelf.put(Entry.from_record(Record { repo: "old/$i", fetched: 5, count: 1, start: 20000, daily: [1] })?) }
+        let shared = std.sync.Shared.new_mutex(move lib)
+        defer std.sync.Shared.release_mutex(move shared)
+        for name in names { let _ = wanted.try_send(Repo.parse(name)?) }
+        read_wanted(shared, wanted, "shelf")
+        asked.with_mutex({ mut all => all.clone() })
+    }
+}
+
+test "an old entry gets its turn though visitors never stop asking, but not once the door is closed" {
+    provide { std.tasks.PoolTasks } { assert read_in_order(["first/1", "last/1"], true, 60)? == ["first", "old", "last"] }
+}
+
+test "without a token GitHub is asked for visitors only" {
+    provide { std.tasks.PoolTasks } { assert read_in_order(["first/1", "last/1"], false, 60)? == ["first", "last"] }
+}
+
+test "old entries take turns with visitors, one every two minutes" {
+    let names = ["more/$i" for i in 1..=12]
+    names.push("last/1")
+    let order = provide { std.tasks.PoolTasks } { read_in_order(names, true, 10)? }
+    assert order.len() > 14 && order.len() < 19
+    for i in 1..order.len() { assert order[i] != "old" || order[i - 1] == "more" }
+    for i in 2..order.len() { assert order[i] != "old" || order[i - 2] == "more" }
+}
+
+test "a missing data folder is an empty shelf" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        let lib = library()
+        load_records("nowhere", mut lib.shelf)?
+        assert lib.shelf.entries().len() == 0
+    }
+}
+
+test "a report says whether the days add up to GitHub's count" {
+    let r = Record { repo: "a/b", fetched: 0, count: 1200, start: 20000, daily: [1000, 200] }
+    assert report(r) == "a/b: 1,200 stars in 2 days, equal to GitHub's count of 1,200; 0 releases"
+    assert report(Record { count: 1201, ..r }) == "a/b: 1,200 stars in 2 days, against GitHub's count of 1,201; 0 releases"
+}
+
+test "posts that were read stay when Hacker News doesn't answer" {
+    provide { Pretend(true), std.sys.MemFs, std.tasks.PoolTasks, std.sys.Stdio.Null, std.sys.Clock.Live } {
+        let shared = std.sync.Shared.new_mutex(library())
+        defer std.sync.Shared.release_mutex(move shared)
+        let repo = Repo.parse("New/Name")?
+        provide { Silent } {
+            assert read_one(shared, "shelf", repo)
+            assert saved_posts("shelf", repo) == .None
+            assert !read_all_posts("shelf")?
+        }
+        provide { Talk } { assert read_all_posts("shelf")? }
+        assert (saved_posts("shelf", repo) ?? []).len() == 2
+        provide { Silent } { assert read_one(shared, "shelf", repo) }
+        assert (saved_posts("shelf", repo) ?? []).len() == 2
+    }
+}
+
+test "activity that was read stays when GitHub is asked without a token" {
+    provide { Talk, std.sys.MemFs, std.tasks.PoolTasks, std.sys.Stdio.Null, std.sys.Clock.Live } {
+        let shared = std.sync.Shared.new_mutex(library())
+        defer std.sync.Shared.release_mutex(move shared)
+        let repo = Repo.parse("New/Name")?
+        provide { Pretend(false) } { assert read_one(shared, "shelf", repo) }
+        assert saved_pulse("shelf", repo) == .None
+        for token in [true, false] {
+            provide { Pretend(token) } { assert read_one(shared, "shelf", repo) }
+            assert saved_pulse("shelf", repo) is .Some(p) && p.forks == 7
+        }
+    }
+}

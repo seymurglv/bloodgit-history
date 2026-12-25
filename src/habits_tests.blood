@@ -1,0 +1,47 @@
+namespace bloodgit
+
+priv fn habits(start: i64, daily: [u64]) -> Habits fails { Error } {
+    let h = History.from_daily(start, daily)?
+    habits_of(h, Insight.of(h, [], "app"))
+}
+
+test "the pace of the last months" {
+    let pace = habits(20000, [if i < 40 { 1 } else if i < 70 { 2 } else { 3 } for i in 0u64..100])?.pace
+    assert pace == Pace { now: 90, before: .Some(60), year: 190, months: [30, 60, 90] }
+    assert habits(20000, [1 for _ in 0..10])?.pace == Pace { now: 10, before: .None, year: 10, months: [] }
+}
+
+test "the next goal comes sooner or later, by the pace one counts with" {
+    // 10 a day for 365 days, and nothing in the last 30.
+    let quiet = habits(20000, [if i < 335 { 10 } else { 0 } for i in 0u64..365])?
+    let .Some(goal) = quiet.goal else { assert false; return }
+    assert (goal.stars, goal.before) == (5000, 2500)
+    assert goal.from == .Some(20364 + 180) && goal.to == .None
+    // The same every day: there is one answer.
+    let .Some(sure) = habits(20000, [10 for _ in 0..90])?.goal else { assert false; return }
+    assert sure == Goal { stars: 1000, before: 500, from: .Some(20099), to: .Some(20099) }
+    assert habits(20000, [10 for _ in 0..29])?.goal == .None
+    assert habits(20000, [100_000 for _ in 0..40])?.goal == .None
+}
+
+test "the ten best days, without the stars that have no date" {
+    let daily: Vec<u64> = [if i < 10 { 91 } else { 1 } for i in 0u64..100]
+    assert habits(20000, daily)?.burst == .Some(0.91)
+    let old: Vec<u64> = [if i == 0 { 5000 } else if i <= 10 { 91 } else { 1 } for i in 0u64..101]
+    assert habits(ALL_DATED_FROM - 50, old)?.burst == .Some(0.91)
+    assert habits(20000, [5 for _ in 0..99])?.burst == .None
+}
+
+test "what is left of the biggest jump" {
+    let daily: Vec<u64> = [if i == 100 { 5000 } else if i < 100 { 2 } else { 5 } for i in 0u64..220]
+    assert habits(20000, daily)?.rush == .Some(Rush { from: 20100, to: 20100, before: 2.0, after: 5.0 })
+    // One day less, and the months after it aren't over.
+    assert habits(20000, daily[0..219])?.rush == .None
+}
+
+test "years and milestones" {
+    // 2024-12-31, 2025-01-01 and the day after.
+    let found = habits(20088, [7, 4, 90])?
+    assert found.years == [Year { year: 2024, from: 19723, to: 20089, stars: 7 }, Year { year: 2025, from: 20089, to: 20454, stars: 94 }]
+    assert found.milestones == [Milestone { stars: 10, days: 2 }, Milestone { stars: 100, days: 3 }]
+}

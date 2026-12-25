@@ -1,0 +1,47 @@
+/// Days since 1970-01-01, the only unit of time this site draws. Moments are Unix seconds.
+namespace bloodgit
+
+pub const DAY_SECONDS: i64 = 86400
+/// 2099-12-31. Later days are refused, so arithmetic on dates can't overflow.
+pub const LAST_DAY: i64 = 47481
+
+/// The current moment in Unix seconds.
+pub fn unix_now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+/// The UTC day that contains a moment, or `.None` outside 1970 to 2099.
+pub fn day_of(seconds: i64) -> Option<i64> {
+    let day = seconds / DAY_SECONDS
+    if seconds >= 0 && day <= LAST_DAY { .Some(day) } else { .None }
+}
+
+/// GitHub counts stars by days that end at midnight in California: 8 hours after UTC, 7 in summer.
+/// Its answers don't say so; repositories created before 08:00 UTC have their first star the day before.
+priv const GITHUB_LAG: i64 = 8 * 3600
+
+/// The day under which GitHub counts a star given at this moment.
+pub fn github_day(seconds: i64) -> Option<i64> { day_of(seconds - GITHUB_LAG) }
+
+/// `day` held to the days this site knows, as a calendar date.
+pub fn date_of(day: i64) -> std.time.Date {
+    std.time.civil_from_days(std.num.clamp(day, 0, LAST_DAY))
+}
+
+/// `24 Dec 2026`.
+pub fn long_day(day: i64) -> str {
+    let d = date_of(day)
+    "${d.day.to_u64()} ${std.time.month_short(d.month)} ${d.year}"
+}
+
+/// The first day of the month `months` after the one that holds `day`.
+pub fn month_start(day: i64, months: i64) -> i64 {
+    let d = date_of(day)
+    let first = std.time.Date { year: d.year, month: d.month, day: 1 }
+    std.time.days_from_civil(std.time.add_months(first, months))
+}
+
+/// The UTC time of day of a moment: `14:05`.
+pub fn clock_of(seconds: i64) -> str {
+    let minutes = std.num.max(seconds, 0) % DAY_SECONDS / 60
+    let (h, m) = (minutes / 60, minutes % 60)
+    "${if h < 10 { "0" } else { "" }}$h:${if m < 10 { "0" } else { "" }}$m"
+}

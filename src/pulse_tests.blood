@@ -1,0 +1,33 @@
+namespace bloodgit
+
+/// 800 days with two stars each and ten more on every day in `lifted`, counted from day 20000.
+priv fn two_a_day(lifted: [i64]) -> History fails { Error } {
+    History.from_daily(20000, [if lifted.any({ d => d == 20000 + i.to_i64() }) { 12 } else { 2 } for i in 0..800])?
+}
+
+priv fn out(day: i64, tag: str = "v1.0", pre: bool = false) -> Release { Release { tag: tag.clone(), day, pre } }
+
+test "the week after a release is told apart from any week" {
+    let days = [20200i64, 20300, 20400, 20500]
+    let h = two_a_day(days)?
+    assert lift_of(h, [out(d) for d in days], 0, 20799) == .Some(Lift { releases: 4, week: 24, usual: 14 })
+}
+
+test "only finished releases count, each day once, with a whole week after them" {
+    let h = two_a_day([])?
+    let all: Vec<Release> = [out(20050), out(20200), out(20200, "part@1.0"), out(20300), out(20400), out(20450, "v2-rc.1"), out(20460, "v2", true), out(20794)]
+    // 20050 is more than two years before the end, and 20794 has six days.
+    assert lift_of(h, all, 0, 20799) == .None
+    all.push(out(20793))
+    assert lift_of(h, all, 0, 20799) == .Some(Lift { releases: 4, week: 14, usual: 14 })
+    assert lift_of(h, all, 0, 20798) == .None
+    // What wasn't read isn't guessed.
+    assert lift_of(h, all, 20201, 20799) == .None
+    assert lift_of(h, all, LAST_DAY, 20799) == .None
+}
+
+test "a project that releases every few days has no quiet week to compare with" {
+    let h = two_a_day([])?
+    assert lift_of(h, [out(20200 + i.to_i64() * 13) for i in 0..9], 0, 20799) == .None
+    assert lift_of(h, [out(20200 + i.to_i64() * 14) for i in 0..9], 0, 20799) is .Some(_)
+}

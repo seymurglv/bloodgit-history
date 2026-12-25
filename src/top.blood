@@ -1,0 +1,90 @@
+/// Rankings of the repositories on the shelf.
+namespace bloodgit
+
+/// Longest list anybody gets.
+pub const TOP_SIZE: u64 = 50
+
+@derive(Copy, Eq, Show)
+pub enum Order {
+    /// All stars ever.
+    Stars,
+    /// Stars gained in the last so many days.
+    Gained { days: i64 },
+    /// The best single day.
+    Day,
+}
+
+/// A place in a ranking: which entry, the number it is ranked by, and its best day in that time.
+@derive(Copy, Eq, Show)
+pub struct Place { at: u64, value: u64, best_day: i64, best_stars: u64 }
+
+/// The last day that nine of ten entries know from start to end. Counting everybody up to one day is
+/// fair, and a few entries that weren't read for a while don't hold the rest back.
+priv fn last_shared_day(entries: [Entry]) -> i64 {
+    if entries.len() == 0 { return 0 }
+    let days = [e.known_until() for e in entries]
+    days.sort()
+    days[entries.len() / 10]
+}
+
+/// The first and last of the `days` that a ranking of gains counts, the same for all entries.
+pub fn period_of(entries: [Entry], days: i64) -> (i64, i64) {
+    let to = last_shared_day(entries)
+    (to - days + 1, to)
+}
+
+/// A language and the repositories written mostly in it.
+@derive(Eq, Show)
+pub struct Tongue {
+    name: str,
+    repos: u64,
+    stars: u64,
+    /// Their stars of the last days, over the same period for everybody.
+    gained: u64,
+    /// The entry with the most stars.
+    leader: u64,
+}
+
+/// Every language on the shelf, the one with the most stars first. Repositories without one are left out.
+pub fn tongues(entries: [Entry], days: i64) -> Vec<Tongue> {
+    let (from, to) = period_of(entries, days)
+    let all: Vec<Tongue> = []
+    for at in 0..entries.len() {
+        let e = entries[at]
+        if e.language == "" { continue }
+        let i = all.find_index({ t => t.name == e.language }) ?? all.len()
+        if i == all.len() { all.push(Tongue { name: e.language.clone(), repos: 0, stars: 0, gained: 0, leader: at }) }
+        all[i].repos += 1
+        all[i].stars += e.history.total()
+        if e.known_until() >= to { all[i].gained += e.history.gained(from, to) }
+        if e.history.total() > entries[all[i].leader].history.total() { all[i].leader = at }
+    }
+    all.sort_by({ (a: Tongue, b: Tongue) -> Ordering => b.stars.cmp(a.stars) })
+    all
+}
+
+/// The highest [[TOP_SIZE]] entries, or the highest of those written in `language`. Of two equals, the one that came to the shelf first leads. Entries
+/// that don't know the whole period of a gain are left out.
+pub fn ranking(entries: [Entry], order: Order, language: Option<str> = .None) -> Vec<Place> {
+    let top: Vec<Place> = []
+    let (from, to) = if order is .Gained { days } { period_of(entries, days) } else { (0i64, 0i64) }
+    for at in 0..entries.len() {
+        let e = entries[at]
+        if language is .Some(only) && e.language != only { continue }
+        let value = match order {
+            .Stars => e.history.total(),
+            .Day => e.insight.best_stars,
+            .Gained { .. } => if e.known_until() < to { 0 } else { e.history.gained(from, to) },
+        }
+        let place = Place { at, value, best_day: e.insight.best_day, best_stars: e.insight.best_stars }
+        if value > 0 { top.insert_top_k(place, TOP_SIZE, { a, b => a.value > b.value }) }
+    }
+    if order is .Gained { .. } {
+        for place in mut top {
+            let (day, stars) = entries[place.at].history.best(from, to)
+            place.best_day = day
+            place.best_stars = stars
+        }
+    }
+    top
+}

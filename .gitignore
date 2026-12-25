@@ -1,0 +1,11 @@
+.DS_Store
+.env
+.env.*
+
+# Blood
+.blood/
+/bloodgit-history
+/dist/
+
+# Repositories read from GitHub
+/data/

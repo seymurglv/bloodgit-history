@@ -1,0 +1,50 @@
+namespace bloodgit
+
+priv fn texts(ticks: [Tick]) -> str { std.text.join([t.text.clone() for t in ticks], " | ") }
+
+test "numbers are written with commas, or shortened where that stays exact" {
+    for (n, long, short) in [(0u64, "0", "0"), (999, "999", "999"), (1000, "1,000", "1K"), (2500, "2,500", "2.5K"), (2120, "2,120", "2.12K"), (97250, "97,250", "97.25K"), (10050, "10,050", "10.05K"), (97517, "97,517", "97,517"), (1200000, "1,200,000", "1.2M"), (1234567, "1,234,567", "1,234,567"), (1255000, "1,255,000", "1,255K")] {
+        assert commas(n) == long
+        assert compact(n) == short
+    }
+}
+
+test "the step is the smallest round one that needs four" {
+    for (span, step) in [(0u64, 1u64), (1, 1), (4, 1), (5, 2), (9, 5), (21, 10), (41, 20), (81, 25), (101, 50), (97517, 25000), (100001, 50000)] {
+        assert round_step(span) == step
+    }
+}
+
+test "star labels start and end on round numbers" {
+    assert texts(star_ticks(0, 100000, 25000)) == "0 | 25K | 50K | 75K | 100K"
+    assert texts(star_ticks(2100, 2180, 20)) == "2.1K | 2.12K | 2.14K | 2.16K | 2.18K"
+    assert texts(star_ticks(1, next_power(97517), 0)) == "1 | 10 | 100 | 1K | 10K | 100K"
+    assert next_power(0) == 10
+    assert next_power(1000) == 1000
+}
+
+priv fn dates(first: str, last: str, apart: i64) -> str fails { std.Malformed } {
+    texts(date_ticks(parse_day(first)?, parse_day(last)?, apart))
+}
+
+test "dates are labelled by day, month or year" {
+    assert dates("2023-09-07", "2023-09-28", 5)? == "7 Sep | 14 Sep | 21 Sep | 28 Sep"
+    assert dates("2023-08-20", "2024-03-02", 40)? == "Sep | Nov | 2024 | Mar"
+    assert dates("2023-02-10", "2023-06-20", 20)? == "Mar | Apr | May | Jun"
+    assert dates("2018-05-29", "2026-12-24", 300)? == "2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026"
+    assert dates("2013-05-29", "2026-12-24", 700)? == "2014 | 2016 | 2018 | 2020 | 2022 | 2024 | 2026"
+    assert dates("2026-12-24", "2026-12-24", 1)? == "24 Dec"
+}
+
+test "ages are labelled in years, or in days for the young" {
+    assert texts(age_ticks(0, 1500, 300)) == "Day one | Year 1 | Year 2 | Year 3 | Year 4"
+    assert texts(age_ticks(0, 1500, 700)) == "Day one | Year 2 | Year 4"
+    assert texts(age_ticks(0, 100, 25)) == "Day one | Day 30 | Day 60 | Day 90"
+    assert texts(age_ticks(0, 0, 1)) == "Day one"
+    assert age_ticks(0, 8, 2) == [Tick { at: 0, text: "Day one" }, Tick { at: 1, text: "Day 2" }, Tick { at: 3, text: "Day 4" }, Tick { at: 5, text: "Day 6" }, Tick { at: 7, text: "Day 8" }]
+}
+
+test "a zoom far from the start is labelled too" {
+    assert texts(age_ticks(1000, 1100, 25)) == "Day 1020 | Day 1050 | Day 1080"
+    assert texts(age_ticks(1000, 2000, 300)) == "Year 3 | Year 4 | Year 5"
+}

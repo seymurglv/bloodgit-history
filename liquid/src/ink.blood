@@ -1,0 +1,200 @@
+/// Ink in water: a dye that sinks because it is heavier than what it is in, and curls as it goes.
+///
+/// The water is the grid of `grid.blood`. The ink has a finer one: `fine` cells for each cell of water,
+/// both ways, so its threads are thin while the water stays cheap to settle.
+namespace liquid
+
+/// How the ink behaves. Speeds are in cells of water a second.
+@derive(Copy)
+pub struct Ink {
+    /// Cells of water in a row, and cells of ink in each of them, both ways.
+    wide: u64, fine: u64,
+    dt: f32,
+    /// How hard it pulls the water down, how fast it sinks through still water, and how hard small whirls
+    /// are kept alive.
+    weight: f32, fall: f32, swirl: f32,
+    /// What is left of the ink after this step, and of the water's speed.
+    keep: f32, calm: f32,
+}
+
+/// One step: ink runs from the line, sinks, and goes where the water goes. What it was is in `ink`, what it
+/// becomes in `next`. `line`, `strength`, `time` and `flow` are for [[bleed]].
+pub fn pass(mut ink: [f32], mut next: [f32], mut u: [f32], mut v: [f32], mut old_u: [f32], mut old_v: [f32], open: [f32], full: [f32], line: [f32], strength: [f32], k: Ink, rounds: u32, time: f32, flow: f32) {
+    if flow > 0.0 { bleed(mut ink, line, strength, k, time, flow) }
+    sink(mut u, mut v, mut old_u, ink, k)
+    settle(mut u, mut v, open, full, k.wide, 1.0, 0.0, rounds)
+    carry(mut u, mut v, mut old_u, mut old_v, k.wide, k.dt, k.calm)
+    // The two rows `spread` needs fit where the last step kept the water.
+    spread(mut next, ink, mut old_u, mut old_v, u, v, k)
+}
+
+/// The ink pulls the water down with it, and the whirls in the water are fed. `spin` is room for one
+/// number in each cell.
+pub fn sink(mut u: [f32], mut v: [f32], mut spin: [f32], ink: [f32], k: Ink) {
+    let wide = k.wide
+    let high = u.len() / wide
+    let across = wide * k.fine
+    let half = k.fine / 2
+    for row in 1..high - 1 {
+        for column in 1..wide - 1 {
+            let at = row * wide + column
+            spin[at] = (v[at] - v[at - 1]) - (u[at] - u[at - wide])
+            // `v` is the speed through the upper side of a cell, so the ink on that side counts.
+            v[at] += ink[row * k.fine * across + column * k.fine + half] * k.weight * k.dt
+        }
+    }
+    if k.swirl <= 0.0 || high < 5 || wide < 5 { return }
+    for row in 2..high - 2 {
+        for column in 2..wide - 2 {
+            let at = row * wide + column
+            let nx = std.f32.abs(spin[at + 1]) - std.f32.abs(spin[at - 1])
+            let ny = std.f32.abs(spin[at + wide]) - std.f32.abs(spin[at - wide])
+            let push = k.swirl * k.dt * spin[at] / (std.f32.sqrt(nx * nx + ny * ny) + 0.01)
+            u[at] += ny * push
+            v[at] -= nx * push
+        }
+    }
+}
+
+/// Moves the ink with the water, thins it, and writes where it is then to `ink`; `old` is where it was.
+/// `row_u` and `row_v` are room for the speeds of one row of water.
+pub fn spread(mut ink: [f32], old: [f32], mut row_u: [f32], mut row_v: [f32], u: [f32], v: [f32], k: Ink) {
+    let wide = k.wide
+    let high = u.len() / wide
+    let across = wide * k.fine
+    let down = high * k.fine
+    let part = 1.0 / k.fine.to_f32()
+    let step = k.dt * k.fine.to_f32()
+    let right = splat(across.to_f32() - 1.01)
+    let bottom = splat(down.to_f32() - 1.01)
+    let zero = splat(0.0)
+    for row in 0..down {
+        // A row of ink lies between the same two rows of water all along, so those are mixed once.
+        let y = (row.to_f32() + 0.5) * part
+        mix_rows(mut row_u, u, wide, y - 0.5)
+        mix_rows(mut row_v, v, wide, y)
+        let start = row * across
+        let column: u64 = 0
+        while column + LANES <= across {
+            // The place in the water: `u` is known on the left sides of cells, `v` in their middles.
+            let x = std.simd.f32x4.from_array([column.to_f32(), column.to_f32() + 1.0, column.to_f32() + 2.0, column.to_f32() + 3.0])
+            let here = (x + splat(0.5)) * splat(part)
+            let su = along_row(row_u, here, wide)
+            let sv = along_row(row_v, here - splat(0.5), wide)
+            // Where this ink was a moment ago.
+            let fx = std.simd.f32x4.min(std.simd.f32x4.max(x - su * splat(step), zero), right)
+            let fy = std.simd.f32x4.min(std.simd.f32x4.max(splat(row.to_f32()) - (sv + splat(k.fall)) * splat(step), zero), bottom)
+            let ix = std.simd.f32x4.to_i32(fx)
+            let iy = std.simd.f32x4.to_i32(fy)
+            let rx = fx - std.simd.i32x4.to_f32(ix)
+            let ry = fy - std.simd.i32x4.to_f32(iy)
+            let p0 = std.simd.i32x4.lane(iy, 0).to_u64() * across + std.simd.i32x4.lane(ix, 0).to_u64()
+            let p1 = std.simd.i32x4.lane(iy, 1).to_u64() * across + std.simd.i32x4.lane(ix, 1).to_u64()
+            let p2 = std.simd.i32x4.lane(iy, 2).to_u64() * across + std.simd.i32x4.lane(ix, 2).to_u64()
+            let p3 = std.simd.i32x4.lane(iy, 3).to_u64() * across + std.simd.i32x4.lane(ix, 3).to_u64()
+            let a = std.simd.f32x4.from_array([old[p0], old[p1], old[p2], old[p3]])
+            let b = std.simd.f32x4.from_array([old[p0 + 1], old[p1 + 1], old[p2 + 1], old[p3 + 1]])
+            let c = std.simd.f32x4.from_array([old[p0 + across], old[p1 + across], old[p2 + across], old[p3 + across]])
+            let d = std.simd.f32x4.from_array([old[p0 + across + 1], old[p1 + across + 1], old[p2 + across + 1], old[p3 + across + 1]])
+            let above = a + (b - a) * rx
+            let below = c + (d - c) * rx
+            std.simd.f32x4.store_slice((above + (below - above) * ry) * splat(k.keep), mut ink, start + column)
+            column += LANES
+        }
+        while column < across {
+            ink[start + column] = 0.0
+            column += 1
+        }
+    }
+}
+
+/// One row of a field of water, at a height between two of its rows.
+priv fn mix_rows(mut row: [f32], field: [f32], wide: u64, y: f32) {
+    let high = field.len() / wide
+    let held = std.f32.max(0.0, std.f32.min(y, high.to_f32() - 1.01))
+    let first = held.to_u32().to_u64()
+    let share = held - first.to_f32()
+    for column in 0..wide {
+        let above = field[first * wide + column]
+        row[column] = above + (field[(first + 1) * wide + column] - above) * share
+    }
+}
+
+/// Four values along such a row, at places held inside it.
+@inline(always)
+priv fn along_row(row: [f32], x: simd<f32, 4>, wide: u64) -> simd<f32, 4> {
+    let held = std.simd.f32x4.min(std.simd.f32x4.max(x, splat(0.0)), splat(wide.to_f32() - 1.01))
+    let whole = std.simd.f32x4.to_i32(held)
+    let i0 = std.simd.i32x4.lane(whole, 0).to_u64()
+    let i1 = std.simd.i32x4.lane(whole, 1).to_u64()
+    let i2 = std.simd.i32x4.lane(whole, 2).to_u64()
+    let i3 = std.simd.i32x4.lane(whole, 3).to_u64()
+    let a = std.simd.f32x4.from_array([row[i0], row[i1], row[i2], row[i3]])
+    let b = std.simd.f32x4.from_array([row[i0 + 1], row[i1 + 1], row[i2 + 1], row[i3 + 1]])
+    a + (b - a) * (held - std.simd.i32x4.to_f32(whole))
+}
+
+/// Lets ink out under the line, in uneven threads that wander, and wipes off what got above it. `line` and
+/// `strength` hold a number for each column: the row the line is on, and how much runs from it, 0..1.
+/// Where the line climbs like a wall, the whole wall bleeds.
+pub fn bleed(mut ink: [f32], line: [f32], strength: [f32], k: Ink, time: f32, flow: f32) {
+    let across = k.wide * k.fine
+    let down = ink.len() / across
+    let foot = down
+    for column in 0..across {
+        let x = column.to_f32()
+        // Broad waves decide where much of it runs, narrow ones where a thread begins.
+        let broad = wave(x * 0.043 + time * 0.31 + 1.3 * wave(x * 0.017 - time * 0.23))
+        let thin = wave(x * 0.29 + 1.9 * wave(x * 0.071 + time * 0.43) - time * 0.52)
+        let run = std.f32.max(0.0, 0.3 + 0.32 * broad + 0.42 * thin) * strength[column] * flow * k.dt
+        let first = std.num.min(low(std.f32.min(line[column], down.to_f32())), down)
+        for row in 0..first { ink[row * across + column] = 0.0 }
+        let last = std.num.min(std.num.max(first + 3, foot), down)
+        let wall = if last > first + 6 { strength[column] * flow * k.dt * 0.5 } else { run }
+        for row in first..last {
+            let at = row * across + column
+            ink[at] = std.f32.min(ink[at] + wall, 1.2)
+        }
+        // The next wall reaches down to here, unless nothing ran in this column.
+        foot = if strength[column] > 0.0 { first } else { 0 }
+    }
+}
+
+/// Puts a round drop of ink into the water, which goes on as fast as the drop came. `x`, `y` and `size`
+/// are in cells of ink.
+pub fn plunge(mut ink: [f32], mut u: [f32], mut v: [f32], k: Ink, x: f32, y: f32, size: f32, amount: f32, speed: f32) {
+    let across = k.wide * k.fine
+    let down = ink.len() / across
+    let reach = std.f32.max(size, 0.5)
+    for row in low(y - reach)..std.num.min(low(y + reach) + 1, down) {
+        for column in low(x - reach)..std.num.min(low(x + reach) + 1, across) {
+            let near = nearness(column.to_f32() - x, row.to_f32() - y, reach)
+            ink[row * across + column] += near * amount
+        }
+    }
+    let part = 1.0 / k.fine.to_f32()
+    let wake = std.f32.max(reach * part, 1.5)
+    let high = u.len() / k.wide
+    for row in low(y * part - wake)..std.num.min(low(y * part + wake) + 1, high) {
+        for column in low(x * part - wake)..std.num.min(low(x * part + wake) + 1, k.wide) {
+            v[row * k.wide + column] += nearness(column.to_f32() + 0.5 - x * part, row.to_f32() - y * part, wake) * speed
+        }
+    }
+}
+
+/// The first cell at or after nothing.
+priv fn low(x: f32) -> u64 { std.f32.max(0.0, x).to_u32().to_u64() }
+
+/// One in the middle, nothing at `reach`.
+priv fn nearness(dx: f32, dy: f32, reach: f32) -> f32 {
+    let near = std.f32.max(0.0, 1.0 - (dx * dx + dy * dy) / (reach * reach))
+    near * near
+}
+
+/// A smooth wave between -1 and 1 that repeats with every 6.28, near enough to a sine.
+priv fn wave(x: f32) -> f32 {
+    let turn = x * 0.15915494 + 0.5
+    let part = turn - std.f32.floor(turn) - 0.5
+    let rough = part * (8.0 - 16.0 * std.f32.abs(part))
+    rough * (0.775 + 0.225 * std.f32.abs(rough))
+}

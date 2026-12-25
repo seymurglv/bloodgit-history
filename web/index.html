@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="color-scheme" content="dark light">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:image" content="{{image}}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="/-/web/favicon.svg">
+<link rel="apple-touch-icon" href="/-/web/touch-icon.png">
+<link rel="preload" href="/-/web/fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/-/web/app.css">
+<script src="/-/web/theme.js"></script>
+<script type="application/json" id="boot">{{boot}}</script>
+<script type="module" src="/-/web/app.js"></script>
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<header class="top wrap">
+  <a class="brand" href="/"><svg aria-hidden="true" width="28" height="28" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="var(--red)"/><g fill="none" stroke="var(--onred)" stroke-linecap="round" stroke-linejoin="round"><path d="M6 23.5h7M20 9h6" stroke-width="3"/><path class="rise" d="M13 23.5L20 9" stroke-width="5.5"/></g></svg>BloodGit History</a>
+  <nav aria-label="Main"><a href="/top">Top</a><a href="/map">Map</a><a href="/random">Random</a><a href="/compare">Compare</a><a href="/race">Race</a></nav>
+  <button type="button" id="find"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.4"/><path d="M10.4 10.4l3 3"/></svg><span>Search</span><kbd>Ctrl K</kbd></button>
+  <button type="button" class="icon" id="theme"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path class="moon" d="M16.8 11.6A7 7 0 0 1 8.4 3.2a7 7 0 1 0 8.4 8.4z"/><g class="sun"><circle cx="10" cy="10" r="3.4"/><path d="M10 2v1.4M10 16.6V18M2 10h1.4M16.6 10H18M4.3 4.3l1 1M14.7 14.7l1 1M4.3 15.7l1-1M14.7 5.3l1-1"/></g></svg></button>
+</header>
+<main id="app" class="wrap" tabindex="-1"><div class="first">{{chart}}</div></main>
+<footer class="wrap">
+  <p id="source"></p>
+  <p>The server and the ink are written in <a href="https://blood-lang.org/">Blood</a>.</p>
+</footer>
+<noscript><p class="wrap">The chart above works without JavaScript. Search, comparing and the race need it.</p></noscript>
+</body>
+</html>

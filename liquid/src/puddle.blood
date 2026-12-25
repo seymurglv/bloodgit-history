@@ -1,0 +1,135 @@
+/// The puddles below the blocks. Drops that fall past every block gather there: each makes a small puddle, puddles
+/// spread and run into each other, and waves go over them.
+///
+/// The ground is cut into even pieces. `deep` is how high the blood stands on each, `wave` how much higher it is
+/// just now, and `rate` how fast that changes. Pixels and seconds.
+namespace liquid
+
+/// Lower than this it doesn't spread: blood is thick and clings to the ground.
+priv const CLINGS: f32 = 8.5
+/// How much of a puddle one drop makes, for each square pixel of the drop. More than is true, or nobody would
+/// stay long enough to see it.
+priv const GIVES: f32 = 8.0
+priv const DAMP: f32 = 1.6
+/// How far from its shore a puddle is as high as in the middle.
+priv const ROUNDS: f32 = 34.0
+
+/// Where the ground is: its left end, its height on the page, how wide each piece is, and how high the blood may stand.
+@derive(Copy)
+pub struct Ground { x: f32, y: f32, step: f32, most: f32 }
+
+/// Whether blood stands there, high enough for a wave.
+priv fn wet(deep: [f32], i: u64) -> bool { deep[i] > 1.2 }
+
+/// Moves the puddles on. Answers how lively they are.
+pub fn puddle(mut deep: [f32], mut wave: [f32], mut rate: [f32], mut drops: [f32], touch: Touch, ground: Ground, dt: f32) -> f32 {
+    let count = deep.len()
+    if count < 8 || wave.len() != count || rate.len() != count { return 0.0 }
+    catch_drops(mut deep, mut rate, mut drops, ground)
+    for i in 0..count - 1 {
+        let (a, b) = (deep[i], deep[i + 1])
+        let run = (a - b) * std.f32.max(0.0, std.f32.max(a, b) - CLINGS) * 260.0 * dt / ground.step
+        // Within a puddle it levels out.
+        let even = if wet(deep, i) && wet(deep, i + 1) { (a - b) * std.f32.min(0.2, dt * 14.0) } else { 0.0 }
+        let held = std.f32.max(-b * 0.24, std.f32.min(a * 0.24, run + even))
+        deep[i] = a - held
+        deep[i + 1] = b + held
+    }
+    // Waves run at the same speed whatever the size of the page, as long as a step isn't longer than a piece.
+    let quick = std.f32.min(0.8, 300.0 * dt / ground.step)
+    let pull = quick * quick / dt
+    let near = touch.on && touch.y > ground.y - 34.0 && touch.y < ground.y + 10.0
+    for i in 0..count {
+        if !wet(deep, i) {
+            wave[i] *= 0.8
+            rate[i] = 0.0
+            continue
+        }
+        // At the shore a wave turns back.
+        let left = if i > 0 && wet(deep, i - 1) { wave[i - 1] } else { wave[i] }
+        let right = if i + 1 < count && wet(deep, i + 1) { wave[i + 1] } else { wave[i] }
+        rate[i] += (left + right - 2.0 * wave[i]) * pull - (rate[i] * DAMP + wave[i] * 14.0) * dt
+        if near {
+            // The pointer drives a wave before it.
+            let far = (ground.x + (i.to_f32() + 0.5) * ground.step - touch.x) / 26.0
+            if std.f32.abs(far) < 2.0 { rate[i] += touch.u * far * (4.0 - far * far) * dt * 0.8 }
+        }
+    }
+    let lively: f32 = 0.0
+    for i in 0..count {
+        rate[i] = hold(rate[i], 420.0)
+        wave[i] = std.f32.max(-deep[i] * 0.7, std.f32.min(deep[i] * 1.1 + 2.0, wave[i] + rate[i] * dt))
+        lively = std.f32.max(lively, std.f32.abs(rate[i]))
+    }
+    lively
+}
+
+/// Drops that reach the ground or the blood on it: the blood there gets deeper, and a wave starts.
+priv fn catch_drops(mut deep: [f32], mut rate: [f32], mut drops: [f32], ground: Ground) {
+    let count = deep.len()
+    for n in 0..drops.len() / DROP {
+        let d = n * DROP
+        let r = drops[d + 4]
+        if r <= 0.0 || drops[d + 3] <= 0.0 { continue }
+        let at = (drops[d] - ground.x) / ground.step
+        if at < 2.0 || at > count.to_f32() - 3.0 { continue }
+        let i = at.to_u32().to_u64()
+        if drops[d + 1] < ground.y - deep[i] - r * 0.5 { continue }
+        let hard = drops[d + 3]
+        let x = drops[d]
+        drops[d + 4] = 0.0
+        let was = deep[i]
+        for k in 0u64..5 {
+            let j = i + k - 2
+            let part = if k == 2 { 0.36 } else if k == 1 || k == 3 { 0.22 } else { 0.1 }
+            if deep[j] < ground.most { deep[j] += r * r * GIVES * part / ground.step }
+            rate[j] += if k == 2 { -hard * r * 0.1 } else { hard * r * 0.04 }
+        }
+        // Deep blood splashes, and so does a hard fall on dry ground.
+        if r > 2.3 {
+            let up = if was > 3.0 { 0.32f32 } else { 0.2 }
+            for k in 0u64..3 {
+                let one = k.to_f32() - 1.0
+                let chance = wave_of(x + one * 3.1)
+                release(mut drops, x + one * 3.0, ground.y - deep[i] - 3.0, one * 60.0 + chance * 26.0, -hard * up * (0.7 + 0.3 * chance), r * (0.26 + 0.06 * chance))
+            }
+        }
+    }
+}
+
+priv fn wave_of(x: f32) -> f32 { wave(x * 1.7) }
+
+/// Everything on the ground trembles, as when a block falls onto its place.
+pub fn quake(deep: [f32], mut rate: [f32], force: f32) {
+    for i in 0..deep.len() { rate[i] += wave(i.to_f32() * 0.42) * force * std.f32.min(1.0, deep[i] / 6.0) }
+}
+
+/// By which part a puddle is lower there because its shore is near: blood holds together, so its edge is round.
+priv fn rounded(deep: [f32], i: u64, step: f32) -> f32 {
+    let far = (ROUNDS / step).to_u32().to_u64() + 1
+    let near = far
+    for k in 0..far {
+        if i < k || i + k >= deep.len() || !wet(deep, i - k) || !wet(deep, i + k) {
+            near = k
+            break
+        }
+    }
+    let t = 1.0 - near.to_f32() / far.to_f32()
+    std.f32.sqrt(std.f32.max(0.0, 1.0 - t * t))
+}
+
+/// Writes the puddles as strokes, and answers how many there are.
+pub fn puddles_drawn(deep: [f32], wave: [f32], ground: Ground, mut out: [f32]) -> u64 {
+    let n: u64 = 0
+    let b: f32 = 0.0
+    for i in 1..deep.len() {
+        let a = b
+        b = (deep[i] + wave[i]) * rounded(deep, i, ground.step)
+        if (a < 0.9 && b < 0.9) || (n + 1) * STROKE > out.len() { continue }
+        let (p, q) = (std.f32.max(0.0, a / 2.0), std.f32.max(0.0, b / 2.0))
+        let x = ground.x + (i.to_f32() - 0.5) * ground.step
+        put(mut out, n, x, ground.y - p, -p - 0.001, x + ground.step, ground.y - q, -q - 0.001)
+        n += 1
+    }
+    n
+}

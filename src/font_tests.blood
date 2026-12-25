@@ -1,0 +1,125 @@
+namespace bloodgit
+
+/// Numbers of 16 bits as a font file holds them.
+priv fn words(xs: [i64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for x in xs { out.push_u16_be((if x < 0 { x + 65536 } else { x }).to_u16()) }
+    out
+}
+
+/// A font file with two letters: `A` is a square of half a size, `B` is a ring around a square of 0.2
+/// whose corners are not on it. Every other letter is empty.
+pub fn tiny_font() -> Vec<u8> {
+    let head: Vec<i64> = [if i == 9 { 1000 } else { 0 } for i in 0..27]
+    let hhea: Vec<i64> = [if i == 17 { 2 } else { 0 } for i in 0..18]
+    // One flag for all four points of the square, then the steps to the right and up.
+    let glyf = words([1, 0, 0, 500, 500, 3, 0])
+    glyf.push_bytes([9, 3])
+    glyf.push_bytes(words([0, 0, 500, 0, 0, 500, 0, -500]))
+    glyf.push_bytes(words([1, 0, 0, 200, 200, 3, 0]))
+    // The ring's steps are bytes; the last one goes left.
+    glyf.push_bytes([54, 54, 54, 38, 0, 200, 0, 200, 0, 0, 200, 0])
+    let tables: Vec<(str, Vec<u8>)> = [
+        ("cmap", words([0, 1, 3, 1, 0, 12, 4, 32, 0, 4, 0, 0, 0, 66, -1, 0, 65, -1, -64, 1, 0, 0])),
+        ("glyf", glyf),
+        ("head", words(head)),
+        ("hhea", words(hhea)),
+        // The last width counts for every glyph after it.
+        ("hmtx", words([400, 0, 600, 0, 0])),
+        ("loca", words([0, 0, 16, 29])),
+    ]
+    let file = words([0, 1, tables.len().to_i64(), 0, 0, 0])
+    let at = 12 + tables.len() * 16
+    for (name, body) in tables {
+        file.push_str(name)
+        file.push_u32_be(0)
+        file.push_u32_be(at.to_u32())
+        file.push_u32_be(body.len().to_u32())
+        at += body.len()
+    }
+    for (_, body) in tables { file.push_bytes(body) }
+    file
+}
+
+/// Pixels covered by one letter, in whole pixels.
+priv fn ink(c: Canvas) -> f64 {
+    let sum = 0.0
+    for px in c.pixels { sum += (px % 16).to_f64() / 15.0 }
+    sum
+}
+
+test "letters have the widths of the file" {
+    let f = Font.parse(tiny_font())?
+    assert std.f64.abs(f.width("AB", 10.0) - 12.0) < 0.001
+    assert std.f64.abs(f.width("A?", 10.0) - 10.0) < 0.001
+    assert f.width("é", 10.0) == f.width("?", 10.0)
+}
+
+test "a square covers its pixels and no others" {
+    let c = Canvas.new(20, 20)
+    c.text(Font.parse(tiny_font())?, "A", 3.0, 12.0, 10.0, 2)
+    for row in 0..20 {
+        for col in 0..20 {
+            let inside = col >= 3 && col < 8 && row >= 7 && row < 12
+            assert c.pixels[row * 20 + col] == (if inside { 47 } else { 0 })
+        }
+    }
+}
+
+test "a curve covers what it goes around" {
+    let c = Canvas.new(200, 200)
+    c.text(Font.parse(tiny_font())?, "B", 20.3, 150.6, 500.0, 1)
+    // A square of 100 pixels whose corners are cut by parabolas keeps five sixths.
+    assert std.f64.abs(ink(c) - 8333.0) < 60.0
+}
+
+test "every letter of the poster's own fonts can begin at the very edge of a pixel" {
+    let fonts = provide { std.sys.Host } { Fonts.read("web/fonts")? }
+    for f in [fonts.title, fonts.text, fonts.bold] {
+        for place in 0..96 {
+            for tenths in 100..340 {
+                let size = tenths.to_f64() / 10.0
+                let c = Canvas.new(80, 80)
+                let left = std.f64.INFINITY
+                for line in f.letter(place).outline { for (x, _) in line { left = std.f64.min(left, x) } }
+                if left < std.f64.INFINITY { c.shape(f.letter(place).outline, 20.0 - left * size, 40.0, size, 1) }
+            }
+        }
+        assert f.width("?", 1.0) > 0.0
+    }
+}
+
+test "a file that isn't a font is refused, wherever it ends" {
+    let whole = tiny_font()
+    let step = whole.len() / 60
+    for i in 0..60 { assert try { Font.parse(whole[0..i * step])? } is .Err(_) }
+}
+
+test "a line is as thick as asked and stays in the picture" {
+    let c = Canvas.new(100, 40)
+    c.line([(10.0, 20.0), (90.0, 20.0)], 6.0, 1)
+    assert std.f64.abs(ink(c) - (80.0 * 6.0 + std.f64.PI * 9.0)) < 8.0
+    c.line([(-50.0, -50.0), (500.0, 300.0)], 5.0, 1)
+}
+
+test "a picture is a PNG file with every pixel in it" {
+    let c = Canvas.new(9, 5)
+    c.fill(-3, 1, 6, 2, 1)
+    let file = c.png("#102030", ["#FFFFFF"], [])
+    assert file[0..8] == [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    let at: u64 = 8
+    let names: Vec<str> = []
+    while at < file.len() {
+        let long = file[at + 2].to_u64() * 256 + file[at + 3].to_u64()
+        let name = std.text.from_utf8_lossy(file[at + 4..at + 8])
+        if name == "PLTE" { assert file[at + 8..at + 11] == [0x10, 0x20, 0x30] && file[at + 8 + 31 * 3] == 255 }
+        if name == "IDAT" {
+            let rows = std.compress.deflate.inflate_zlib(file[at + 8..at + 8 + long], std.compress.deflate.Options {})?
+            assert rows.len() == 50
+            for i in 0..50 { assert rows[i] == (if i / 10 >= 1 && i / 10 <= 2 && i % 10 >= 1 && i % 10 <= 3 { 31 } else { 0 }) }
+        }
+        names.push(name)
+        at += long + 12
+    }
+    assert names == ["IHDR", "PLTE", "IDAT", "IEND"]
+}

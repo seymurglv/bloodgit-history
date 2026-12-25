@@ -1,0 +1,187 @@
+/// Reading TrueType fonts, as far as a picture for a link needs it: the outlines of ASCII letters.
+namespace bloodgit
+
+/// A font file this site can't use.
+@derive(Eq, Show)
+pub struct BadFont { reason: str }
+
+/// Letters are counted in sizes of the font: 1.0 is the height of a line set solid.
+pub struct Letter {
+    /// How far the next letter stands.
+    advance: f64,
+    /// Closed lines around the ink, with y pointing up from the line the text stands on.
+    outline: Vec<Vec<(f64, f64)>>,
+}
+
+pub struct Font { priv letters: Vec<Letter> }
+
+/// The first letter kept, and the last one; `…` comes after them.
+priv const FIRST_CODE: u64 = 32
+priv const LAST_CODE: u64 = 126
+priv const ELLIPSIS_CODE: u64 = 0x2026
+/// Stands for every letter that isn't kept.
+priv const QUESTION_CODE: u64 = 63
+/// Straight pieces in place of one curve. At the sizes used here nobody can tell.
+priv const PIECES: u64 = 8
+
+/// Numbers in a font file are big-endian. Reading outside the file is an error, not a trap.
+priv fn byte_at(data: [u8], at: u64) -> u64 fails { BadFont } {
+    if at >= data.len() { fail BadFont { reason: "ends too early" } }
+    data[at].to_u64()
+}
+priv fn u16_at(data: [u8], at: u64) -> u64 fails { BadFont } { byte_at(data, at)? * 256 + byte_at(data, at + 1)? }
+priv fn u32_at(data: [u8], at: u64) -> u64 fails { BadFont } { u16_at(data, at)? * 65536 + u16_at(data, at + 2)? }
+priv fn i16_at(data: [u8], at: u64) -> i64 fails { BadFont } {
+    let n = u16_at(data, at)?.to_i64()
+    if n < 32768 { n } else { n - 65536 }
+}
+
+/// Where a table such as `glyf` starts.
+priv fn table(data: [u8], name: str) -> u64 fails { BadFont } {
+    for i in 0..u16_at(data, 4)? {
+        let entry = 12 + i * 16
+        let same = true
+        for k in 0..4 { same = same && byte_at(data, entry + k)? == name.byte(k).to_u64() }
+        if same { return u32_at(data, entry + 8)? }
+    }
+    fail BadFont { reason: "no table $name" }
+}
+
+/// The glyph of a character, out of a character map in format 4; 0 is the glyph for "not there".
+priv fn glyph_of(data: [u8], map: u64, code: u64) -> u64 fails { BadFont } {
+    if u16_at(data, map)? != 4 { fail BadFont { reason: "character map is not in format 4" } }
+    let size = u16_at(data, map + 6)?
+    for i in 0..size / 2 {
+        if u16_at(data, map + 14 + i * 2)? < code { continue }
+        let start = u16_at(data, map + 16 + size + i * 2)?
+        if start > code { return 0 }
+        let delta = u16_at(data, map + 16 + size * 2 + i * 2)?
+        let hop = map + 16 + size * 3 + i * 2
+        let range = u16_at(data, hop)?
+        if range == 0 { return (code + delta) % 65536 }
+        let glyph = u16_at(data, hop + range + (code - start) * 2)?
+        return if glyph == 0 { 0 } else { (glyph + delta) % 65536 }
+    }
+    0
+}
+
+/// A point of an outline. A curve bends towards the points that aren't on it.
+@derive(Copy)
+priv struct Knot { x: f64, y: f64, on: bool }
+
+priv fn between_knots(a: Knot, b: Knot) -> Knot { Knot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, on: true } }
+
+/// One closed line of straight pieces for a ring of knots. Between two knots off the line lies one on
+/// it that the file leaves out.
+priv fn straighten(ring: [Knot]) -> Vec<(f64, f64)> {
+    let line: Vec<(f64, f64)> = []
+    let n = ring.len()
+    if n < 2 { return line }
+    let at = if ring[0].on { ring[0] } else if ring[n - 1].on { ring[n - 1] } else { between_knots(ring[n - 1], ring[0]) }
+    line.push((at.x, at.y))
+    for i in 0..n {
+        let k = ring[i]
+        if k.on {
+            line.push((k.x, k.y))
+            at = k
+            continue
+        }
+        let next = ring[(i + 1) % n]
+        let to = if next.on { next } else { between_knots(k, next) }
+        for s in 1..=PIECES {
+            let t = s.to_f64() / PIECES.to_f64()
+            let u = 1.0 - t
+            line.push((u * u * at.x + 2.0 * u * t * k.x + t * t * to.x, u * u * at.y + 2.0 * u * t * k.y + t * t * to.y))
+        }
+        at = to
+    }
+    line
+}
+
+/// The outline that starts at `at` in the file; `em` is how many of its units make up one size.
+priv fn read_outline(data: [u8], at: u64, em: f64) -> Vec<Vec<(f64, f64)>> fails { BadFont } {
+    let rings = i16_at(data, at)?
+    if rings < 0 { fail BadFont { reason: "a letter is made of other letters" } }
+    let ends = [u16_at(data, at + 10 + i * 2)? for i in 0..rings.to_u64()]
+    if ends.len() == 0 { return [] }
+    let count = ends[ends.len() - 1] + 1
+    let here = at + 10 + ends.len() * 2
+    here += 2 + u16_at(data, here)?
+    let flags: Vec<u64> = []
+    while flags.len() < count {
+        let flag = byte_at(data, here)?
+        here += 1
+        flags.push(flag)
+        if flag & 8 != 0 {
+            for _ in 0..byte_at(data, here)? { flags.push(flag) }
+            here += 1
+        }
+    }
+    // First every step to the right, then every step up: a byte whose sign is in the flag, two bytes, or
+    // none at all.
+    let steps: Vec<Vec<i64>> = []
+    for (short, same) in [(2u64, 16u64), (4, 32)] {
+        let along: Vec<i64> = []
+        let value = 0i64
+        for i in 0..count {
+            let flag = flags[i]
+            if flag & short != 0 {
+                let step = byte_at(data, here)?.to_i64()
+                value += if flag & same != 0 { step } else { -step }
+                here += 1
+            } else if flag & same == 0 {
+                value += i16_at(data, here)?
+                here += 2
+            }
+            along.push(value)
+        }
+        steps.push(along)
+    }
+    let outline: Vec<Vec<(f64, f64)>> = []
+    let first: u64 = 0
+    for end in ends {
+        if end < first || end >= count { fail BadFont { reason: "a letter's outline is broken" } }
+        outline.push(straighten([Knot { x: steps[0][i].to_f64() / em, y: steps[1][i].to_f64() / em, on: flags[i] & 1 != 0 } for i in first..=end]))
+        first = end + 1
+    }
+    outline
+}
+
+pub fn Font.parse(data: [u8]) -> Font fails { BadFont } {
+    let (head, glyf, loca, hmtx, cmap) = (table(data, "head")?, table(data, "glyf")?, table(data, "loca")?, table(data, "hmtx")?, table(data, "cmap")?)
+    let em = u16_at(data, head + 18)?.to_f64()
+    let long = u16_at(data, head + 50)? == 1
+    let widths = u16_at(data, table(data, "hhea")? + 34)?
+    if em == 0.0 || widths == 0 { fail BadFont { reason: "no sizes" } }
+    let map = cmap + u32_at(data, cmap + 8)?
+    let codes: Vec<u64> = [code for code in FIRST_CODE..=LAST_CODE]
+    codes.push(ELLIPSIS_CODE)
+    let letters: Vec<Letter> = []
+    for code in codes {
+        let glyph = glyph_of(data, map, code)?
+        let (from, to) = if long { (u32_at(data, loca + glyph * 4)?, u32_at(data, loca + glyph * 4 + 4)?) } else { (u16_at(data, loca + glyph * 2)? * 2, u16_at(data, loca + glyph * 2 + 2)? * 2) }
+        letters.push(Letter {
+            advance: u16_at(data, hmtx + std.num.min(glyph, widths - 1) * 4)?.to_f64() / em,
+            outline: if from == to { [] } else { read_outline(data, glyf + from, em)? },
+        })
+    }
+    Font { letters }
+}
+
+/// Where a font keeps the letters of a text.
+pub fn places_of(text: str) -> Vec<u64> {
+    [place_of(c.to_u64()) for c in text.chars()]
+}
+priv fn place_of(code: u64) -> u64 {
+    if code >= FIRST_CODE && code <= LAST_CODE { return code - FIRST_CODE }
+    if code == ELLIPSIS_CODE { LAST_CODE - FIRST_CODE + 1 } else { QUESTION_CODE - FIRST_CODE }
+}
+
+pub fn Font.letter(f: Font, place: u64) -> view Letter from { f } { f.letters[place] }
+
+/// How long a text is at a size in pixels.
+pub fn Font.width(f: Font, text: str, size: f64) -> f64 {
+    let wide = 0.0
+    for place in places_of(text) { wide += f.letters[place].advance }
+    wide * size
+}

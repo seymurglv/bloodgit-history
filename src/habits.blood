@@ -1,0 +1,115 @@
+/// How a repository gets its stars: how many lately, whether steadily, and what is left of its biggest day.
+/// The page only finds the words for these numbers.
+namespace bloodgit
+
+/// The stars of the last 30 days and of those before them, and up to twelve such months, the last one at the end.
+@derive(std.Json, Eq, Show)
+pub struct Pace { now: u64, before: Option<u64>, year: u64, months: Vec<u64> }
+
+/// The next round number, the one before it, and the days between which it comes if stars go on arriving as they
+/// did in the last 30, 90 and 365 days. `.None` where that takes over ten years.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Goal { stars: u64, before: u64, from: Option<i64>, to: Option<i64> }
+
+/// The biggest jump that is old enough to look back on, by its days, and the usual number of stars a day in the
+/// two months before it and in the third and fourth month after it.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Rush { from: i64, to: i64, before: f64, after: f64 }
+
+@derive(std.Json, Copy, Eq, Show)
+pub struct Year { year: i64, from: i64, to: i64, stars: u64 }
+
+/// On which day of its life a repository had so many stars, the first day being 1.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Milestone { stars: u64, days: u64 }
+
+@derive(std.Json, Eq, Show)
+pub struct Habits {
+    pace: Pace,
+    goal: Option<Goal>,
+    /// What part of all dated stars the ten best days brought; `.None` for a history too short for the question.
+    burst: Option<f64>,
+    rush: Option<Rush>,
+    /// Every calendar year; the last one isn't over.
+    years: Vec<Year>,
+    milestones: Vec<Milestone>,
+}
+
+priv const GOALS: [u64; 19] = [100, 250, 500, 1000, 2500, 5000, 10_000, 25_000, 50_000, 100_000, 150_000, 200_000, 250_000, 300_000, 400_000, 500_000, 600_000, 750_000, 1_000_000]
+priv const MILESTONES: [u64; 8] = [10, 100, 500, 1000, 5000, 10_000, 50_000, 100_000]
+/// Nobody knows what comes in more than ten years.
+priv const FAR: f64 = 3650.0
+
+
+priv fn pace_of(h: History) -> Pace {
+    let age = h.len().to_i64()
+    let months = [h.lately(30, 30 * back) for back in 0..std.num.min(12, age / 30)]
+    months.reverse()
+    Pace { now: h.lately(30), before: if age >= 60 { .Some(h.lately(30, 30)) } else { .None }, year: h.lately(365), months }
+}
+
+pub fn day_after(h: History, wait: f64) -> Option<i64> { if wait < FAR { .Some(h.end() + std.f64.round(wait).to_i64()) } else { .None } }
+
+priv fn goal_of(h: History) -> Option<Goal> {
+    if h.len() < 30 { return .None }
+    let before: u64 = 0
+    for stars in GOALS {
+        if stars <= h.total() { before = stars; continue }
+        let (soon, late): (f64, f64) = (std.f64.INFINITY, 0.0)
+        for days in [30i64, 90, 365] {
+            if days.to_u64() > h.len() { continue }
+            let wait = (stars - h.total()).to_f64() * days.to_f64() / std.f64.max(h.lately(days).to_f64(), 0.000001)
+            soon = std.f64.min(soon, wait)
+            late = std.f64.max(late, wait)
+        }
+        return .Some(Goal { stars, before, from: day_after(h, soon), to: day_after(h, late) })
+    }
+    .None
+}
+
+priv fn burst_of(h: History, undated: u64) -> Option<f64> {
+    if h.len() < 100 || h.total() < 100 || h.total() == undated { return .None }
+    let days = sorted_days(h, if undated > 0 { h.start() + 1 } else { h.start() }, h.end())
+    let best: u64 = 0
+    for i in days.len() - 10..days.len() { best += days[i] }
+    .Some(best.to_f64() / (h.total() - undated).to_f64())
+}
+
+/// The middle of a sorted list, between two numbers where there is no one middle.
+priv fn middle_of(days: [u64]) -> f64 { (days[(days.len() - 1) / 2] + days[days.len() / 2]).to_f64() / 2.0 }
+
+priv fn rush_of(h: History, jumps: [Jump]) -> Option<Rush> {
+    for j in jumps {
+        if j.from - h.start() < 45 || j.to + 119 > h.end() { continue }
+        return .Some(Rush {
+            from: j.from,
+            to: j.to,
+            before: middle_of(sorted_days(h, std.num.max(h.start(), j.from - 60), j.from - 1)),
+            after: middle_of(sorted_days(h, j.to + 60, j.to + 119)),
+        })
+    }
+    .None
+}
+
+priv fn years_of(h: History) -> Vec<Year> {
+    let years: Vec<Year> = []
+    for year in date_of(h.start()).year.to_i64()..=date_of(h.end()).year.to_i64() {
+        let (from, to) = (std.time.days_from_civil(std.time.Date { year: year.to_i32(), month: 1, day: 1 }), std.time.days_from_civil(std.time.Date { year: (year + 1).to_i32(), month: 1, day: 1 }))
+        years.push(Year { year, from, to, stars: h.gained(from, to - 1) })
+    }
+    years
+}
+
+priv fn milestones_of(h: History) -> Vec<Milestone> {
+    let reached: Vec<Milestone> = []
+    for day in h.start()..=h.end() {
+        while reached.len() < MILESTONES.len() && h.by_end_of(day) >= MILESTONES[reached.len()] {
+            reached.push(Milestone { stars: MILESTONES[reached.len()], days: (day - h.start() + 1).to_u64() })
+        }
+    }
+    reached
+}
+
+pub fn habits_of(h: History, i: Insight) -> Habits {
+    Habits { pace: pace_of(h), goal: goal_of(h), burst: burst_of(h, i.undated), rush: rush_of(h, i.jumps), years: years_of(h), milestones: milestones_of(h) }
+}

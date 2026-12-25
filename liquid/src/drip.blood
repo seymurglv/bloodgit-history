@@ -1,0 +1,334 @@
+/// Thick blood on the blocks of a page. It lies as a film along the upper edge of each block, runs round the
+/// corners, gathers into drips that hang from the film, and falls from block to block.
+///
+/// Everything is in pixels of the page and in seconds. The page owns the numbers: each thing is a row in a
+/// plain list, and the constants below say how long a row is. The answer is a list of tapered strokes that a
+/// shader melts into one body.
+namespace liquid
+
+/// A block: x, y, width, height, its speed (2), its first node of film, how many it has, the radius of its
+/// corners, and how far down its sides the film reaches.
+pub const BLOCK: u64 = 10
+/// A drip: its block, where on the film it hangs (0..1), its length, its speed, the radius of its bead, how
+/// long it may get, whether it may fall from there, how far it leans, how fast that changes, a number of its
+/// own (0..1), and the radius of its neck.
+pub const DRIP: u64 = 11
+/// A falling drop: x, y, its speed (2) and its radius; without a radius it isn't there.
+pub const DROP: u64 = 5
+/// A stroke: x, y and radius at one end and at the other. An end whose radius is written below zero goes on in
+/// the next stroke, so it isn't rounded off.
+pub const STROKE: u64 = 6
+
+priv const HEAVY: f32 = 1500.0
+/// A bead thinner than this sticks where it is.
+priv const STICKS: f32 = 1.35
+
+/// The pointer and how fast it goes, and the height below which drops are gone.
+@derive(Copy)
+pub struct Touch { x: f32, y: f32, u: f32, v: f32, on: bool, floor: f32 }
+
+/// A place on the edge of a block, which way is into the block from there, and how steeply the edge goes down.
+@derive(Copy)
+pub struct Edge { x: f32, y: f32, nx: f32, ny: f32, down: f32 }
+
+/// The film lies on a path up the left side, over the top and down the right side. This is a place on it.
+pub fn spot(blocks: [f32], block: u64, part: f32) -> Edge {
+    let at = block * BLOCK
+    let (x, y, w) = (blocks[at], blocks[at + 1], blocks[at + 2])
+    let (r, side) = (blocks[at + 8], blocks[at + 9])
+    let arc = r * 1.5707964
+    let flat = std.f32.max(1.0, w - 2.0 * r)
+    let s = part * (2.0 * (side + arc) + flat)
+    if s < side { return Edge { x, y: y + r + side - s, nx: 1.0, ny: 0.0, down: -1.0 } }
+    if s < side + arc {
+        let turn = (s - side) / r
+        let (sin, cos) = (wave(turn), wave(turn + 1.5707964))
+        return Edge { x: x + r - r * cos, y: y + r - r * sin, nx: cos, ny: sin, down: -cos }
+    }
+    if s < side + arc + flat { return Edge { x: x + r + s - side - arc, y, nx: 0.0, ny: 1.0, down: 0.0 } }
+    if s < side + 2.0 * arc + flat {
+        let turn = (s - side - arc - flat) / r
+        let (sin, cos) = (wave(turn), wave(turn + 1.5707964))
+        return Edge { x: x + w - r + r * sin, y: y + r - r * cos, nx: -sin, ny: cos, down: sin }
+    }
+    Edge { x: x + w, y: y + r + s - side - 2.0 * arc - flat, nx: -1.0, ny: 0.0, down: 1.0 }
+}
+
+/// Where on the film of a block something lands that comes down at `x`.
+pub fn landing(blocks: [f32], block: u64, x: f32) -> f32 {
+    let at = block * BLOCK
+    let (w, r, side) = (blocks[at + 2], blocks[at + 8], blocks[at + 9])
+    let arc = r * 1.5707964
+    let flat = std.f32.max(1.0, w - 2.0 * r)
+    let along = std.f32.max(0.0, std.f32.min(flat, x - blocks[at] - r))
+    (side + arc + along) / (2.0 * (side + arc) + flat)
+}
+
+/// The film: it levels out, runs down where its edge goes down, and trembles when it is touched. `film` is how
+/// thick it is, `sway` by which part it is thicker or thinner for the moment, `rate` how fast that changes.
+/// Answers how fast the liveliest part of it moves.
+pub fn lie(blocks: [f32], mut film: [f32], mut sway: [f32], mut rate: [f32], touch: Touch, dt: f32) -> f32 {
+    let lively: f32 = 0.0
+    for block in 0..blocks.len() / BLOCK {
+        let at = block * BLOCK
+        let first = blocks[at + 6].to_u32().to_u64()
+        let count = blocks[at + 7].to_u32().to_u64()
+        if count < 3 || first + count > film.len() { continue }
+        let last = (count - 1).to_f32()
+        let w = blocks[at + 2]
+        let (r, side) = (blocks[at + 8], blocks[at + 9])
+        let step = std.f32.max(2.0, (2.0 * (side + r * 1.5707964) + std.f32.max(1.0, w - 2.0 * r)) / last)
+        for j in 0..count - 1 {
+            let i = first + j
+            let (a, b) = (film[i], film[i + 1])
+            let down = spot(blocks, block, (j.to_f32() + 0.5) / last).down
+            let run = if down > 0.0 { a * a * down } else { b * b * down }
+            // Thick film spreads, and thin film clings to where it is.
+            let most = std.f32.max(a, b)
+            let level = (a - b) * std.f32.max(0.0, most - 1.2) * 9.0 / step
+            let moved = (run * 6.0 + level) * dt / step
+            let held = std.f32.max(-b * 0.4, std.f32.min(a * 0.4, moved))
+            film[i] = a - held
+            film[i + 1] = b + held
+        }
+        let near_top = touch.on && touch.y > blocks[at + 1] - 16.0 && touch.y < blocks[at + 1] + 22.0 && touch.x > blocks[at] && touch.x < blocks[at] + w
+        let hand = landing(blocks, block, touch.x) * last
+        for j in 0..count {
+            let i = first + j
+            let left = if j > 0 { sway[i - 1] } else { sway[i] }
+            let right = if j + 1 < count { sway[i + 1] } else { sway[i] }
+            let pull = (left + right - 2.0 * sway[i]) * 260.0 - sway[i] * 190.0 - rate[i] * 6.5
+            rate[i] += pull * dt
+            if near_top {
+                let far = std.f32.abs(j.to_f32() - hand)
+                if far < 4.0 { rate[i] += (std.f32.abs(touch.u) + std.f32.abs(touch.v)) * dt * 0.16 * (1.0 - far / 4.0) }
+            }
+        }
+        for j in 0..count {
+            let i = first + j
+            rate[i] = hold(rate[i], 40.0)
+            sway[i] = hold(sway[i] + rate[i] * dt, 0.75)
+            if film[i] > 0.4 { lively = std.f32.max(lively, std.f32.abs(rate[i])) }
+        }
+    }
+    lively
+}
+
+/// The drips: they take blood from the film, run down, slow where they lose it, and lean when their block is
+/// moved or the pointer goes through them. At the lower edge a heavy bead lets go and becomes a drop.
+/// Answers how fast the fastest goes.
+pub fn hang(blocks: [f32], mut film: [f32], mut drips: [f32], mut drops: [f32], touch: Touch, dt: f32) -> f32 {
+    let lively: f32 = 0.0
+    for n in 0..drips.len() / DRIP {
+        let d = n * DRIP
+        if drips[d + 4] <= 0.0 { continue }
+        let block = drips[d].to_u32().to_u64()
+        let at = block * BLOCK
+        if at + BLOCK > blocks.len() { continue }
+        let first = blocks[at + 6].to_u32().to_u64()
+        let count = blocks[at + 7].to_u32().to_u64()
+        if count < 3 || first + count > film.len() { continue }
+        let part = drips[d + 1]
+        let node = first + std.num.min(std.num.max((part * (count - 1).to_f32() + 0.5).to_u32().to_u64(), 1), count - 2)
+        let own = drips[d + 9]
+        let stops = drips[d + 5]
+        let hanging = drips[d + 2] >= stops
+        let falls = drips[d + 6] > 0.0
+        // Its share of the film feeds it. A bead that hangs free gets bigger than one that lies on a block.
+        let have = (film[node - 1] + film[node] + film[node + 1]) / 3.0
+        let most = 2.7 + 2.6 * own + if hanging && falls { 1.5 } else { 0.0 }
+        if have > 0.7 && drips[d + 4] < most {
+            let share = std.f32.min(1.0, have / 4.0) * dt
+            drips[d + 4] = std.f32.min(most, drips[d + 4] + share * if hanging { 1.6 } else { 5.0 })
+            for i in node - 1..node + 2 { film[i] = std.f32.max(0.0, film[i] - share * 1.3) }
+        }
+        let r = drips[d + 4]
+        if hanging {
+            drips[d + 2] = stops
+            drips[d + 3] = 0.0
+        } else {
+            // Heavy beads run faster, and all of them stop and go, as blood does.
+            let heavy = std.f32.max(0.0, r - STICKS)
+            let halting = 0.6 + 0.4 * wave(drips[d + 2] * (0.07 + 0.06 * own) + own * 40.0)
+            let goal = heavy * heavy * 11.0 * halting
+            drips[d + 3] += (goal - drips[d + 3]) * std.f32.min(1.0, dt * 7.0)
+            drips[d + 2] += drips[d + 3] * dt
+            drips[d + 4] = std.f32.max(STICKS * 0.9, r - drips[d + 3] * dt * 0.011)
+        }
+        // A fed neck is thick; without blood it thins to a thread.
+        drips[d + 10] += ((0.95 + 0.28 * std.f32.min(have, 5.0)) - drips[d + 10]) * std.f32.min(1.0, dt * 1.6)
+
+        let root = spot(blocks, block, part)
+        let tip = root.y + drips[d + 2]
+        let bend = -blocks[at + 4] * 0.05
+        drips[d + 8] += ((bend - drips[d + 7]) * 170.0 - drips[d + 8] * 5.5) * dt
+        if touch.on && touch.y > root.y - 8.0 && touch.y < tip + 14.0 {
+            let far = std.f32.abs(touch.x - root.x - drips[d + 7])
+            if far < 18.0 { drips[d + 8] += touch.u * dt * 16.0 * (1.0 - far / 18.0) }
+        }
+        drips[d + 8] = hold(drips[d + 8], 420.0)
+        drips[d + 7] = hold(drips[d + 7] + drips[d + 8] * dt, 24.0)
+        lively = std.f32.max(lively, std.f32.max(drips[d + 3], std.f32.abs(drips[d + 8]) * 0.6))
+
+        let shaken = std.f32.abs(drips[d + 8]) > 130.0 && r > 2.2
+        if hanging && falls && (r >= most - 0.05 || shaken) {
+            let away = drips[d + 8] * 0.35
+            if release(mut drops, tip_x(root.x, drips[d + 7], drips[d + 2]), tip, away, 10.0, r * 0.92) { drips[d + 4] = r * 0.45 }
+        }
+    }
+    lively
+}
+
+/// Drops in the air. One that meets the upper edge of a block goes into its film and throws up small ones.
+/// Answers how many there are.
+pub fn fly(blocks: [f32], mut film: [f32], mut rate: [f32], mut drops: [f32], touch: Touch, dt: f32) -> f32 {
+    let flying: f32 = 0.0
+    for n in 0..drops.len() / DROP {
+        let d = n * DROP
+        let r = drops[d + 4]
+        if r <= 0.0 { continue }
+        flying += 1.0
+        let was = drops[d + 1]
+        drops[d + 3] += HEAVY * dt
+        drops[d] += drops[d + 2] * dt
+        drops[d + 1] += drops[d + 3] * dt
+        let (x, y) = (drops[d], drops[d + 1])
+        if y > touch.floor - 46.0 { drops[d + 4] = r - dt * 18.0 }
+        if y > touch.floor { drops[d + 4] = 0.0 }
+        if drops[d + 3] <= 0.0 { continue }
+        for block in 0..blocks.len() / BLOCK {
+            let at = block * BLOCK
+            let top = blocks[at + 1]
+            let count = blocks[at + 7].to_u32().to_u64()
+            if count < 3 || was > top + 5.0 || y < top || x < blocks[at] + 3.0 || x > blocks[at] + blocks[at + 2] - 3.0 { continue }
+            let first = blocks[at + 6].to_u32().to_u64()
+            if first + count > film.len() { continue }
+            let node = std.num.min(std.num.max((landing(blocks, block, x) * (count - 1).to_f32() + 0.5).to_u32().to_u64(), 2), count - 3)
+            for k in 0u64..5 {
+                let near = if k == 2 { 0.4 } else if k == 1 || k == 3 { 0.22 } else { 0.08 }
+                let i = first + node + k - 2
+                film[i] = std.f32.min(7.0, film[i] + r * r * 0.5 * near)
+                rate[i] += if k == 2 { -r * 3.0 } else { r * 1.6 }
+            }
+            let hard = drops[d + 3]
+            drops[d + 4] = 0.0
+            if r > 2.3 {
+                for k in 0u64..4 {
+                    let one = k.to_f32()
+                    let chance = wave(x * 1.7 + y * 0.3 + one * 2.4)
+                    release(mut drops, x + (one - 1.5) * 2.5, top - 3.0, (one - 1.5) * 52.0 + chance * 34.0, -hard * (0.17 + 0.09 * chance), r * (0.27 + 0.08 * chance))
+                }
+            }
+            break
+        }
+    }
+    flying
+}
+
+/// Lets a drop go, if there is room for one more.
+pub fn release(mut drops: [f32], x: f32, y: f32, u: f32, v: f32, r: f32) -> bool {
+    for n in 0..drops.len() / DROP {
+        let d = n * DROP
+        if drops[d + 4] > 0.0 { continue }
+        drops[d] = x
+        drops[d + 1] = y
+        drops[d + 2] = u
+        drops[d + 3] = v
+        drops[d + 4] = r
+        return true
+    }
+    false
+}
+
+/// Whether a place is on the face of the block that lies above the others, so that nothing of theirs shows there.
+/// `above` is that block, or any number past the last one.
+priv fn covered(blocks: [f32], block: u64, above: u64, x: f32, y: f32) -> bool {
+    let at = above * BLOCK
+    if block == above || at + BLOCK > blocks.len() { return false }
+    x > blocks[at] && x < blocks[at] + blocks[at + 2] && y > blocks[at + 1] && y < blocks[at + 1] + blocks[at + 3]
+}
+
+/// Writes all of it as strokes and answers how many there are.
+pub fn strokes(blocks: [f32], above: u64, film: [f32], sway: [f32], drips: [f32], drops: [f32], mut out: [f32]) -> u64 {
+    let n: u64 = 0
+    let most = out.len() / STROKE
+    for block in 0..blocks.len() / BLOCK {
+        let at = block * BLOCK
+        let first = blocks[at + 6].to_u32().to_u64()
+        let count = blocks[at + 7].to_u32().to_u64()
+        if count < 3 || first + count > film.len() { continue }
+        let last = (count - 1).to_f32()
+        let before = spot(blocks, block, 0.0)
+        let thick = film[first] * (1.0 + sway[first])
+        for j in 1..count {
+            let here = spot(blocks, block, j.to_f32() / last)
+            let wide = film[first + j] * (1.0 + sway[first + j])
+            if (thick > 0.45 || wide > 0.45) && n < most && !covered(blocks, block, above, here.x, here.y) {
+                let (a, b) = (std.f32.max(0.0, thick * 0.5), std.f32.max(0.0, wide * 0.5))
+                put(mut out, n, before.x + before.nx * (a - 1.2), before.y + before.ny * (a - 1.2), -a - 0.001, here.x + here.nx * (b - 1.2), here.y + here.ny * (b - 1.2), -b - 0.001)
+                n += 1
+            }
+            before = here
+            thick = wide
+        }
+    }
+    for k in 0..drips.len() / DRIP {
+        let d = k * DRIP
+        let r = drips[d + 4]
+        let long = drips[d + 2]
+        if r <= 0.0 || n + 8 > most { continue }
+        let block = drips[d].to_u32().to_u64()
+        if (block + 1) * BLOCK > blocks.len() { continue }
+        let root = spot(blocks, block, drips[d + 1])
+        if covered(blocks, block, above, root.x, root.y + long * 0.5) { continue }
+        let neck = drips[d + 10]
+        let lean = drips[d + 7]
+        // Wide where it leaves the film, then a neck, then the bead.
+        let shown = std.f32.min(1.0, long / 6.0)
+        let parts: u64 = 5
+        let (px, py, pr) = (root.x, root.y + 1.0, (neck + 1.5) * shown)
+        for j in 1..parts + 1 {
+            let t = j.to_f32() / parts.to_f32()
+            let down = long * t
+            let x = tip_x(root.x, lean, down)
+            let bulb = std.f32.max(0.0, 1.0 - (long - down) / (r * 2.6 + 1.0))
+            let wide = (neck + (r - neck) * bulb * bulb * (3.0 - 2.0 * bulb)) * std.f32.max(shown, 0.2)
+            put(mut out, n, px, py, if j == 1 { pr } else { -pr }, x, root.y + down, -wide)
+            n += 1
+            px = x
+            py = root.y + down
+            pr = wide
+        }
+        put(mut out, n, px, py, r * shown, px, py + r * 0.35, r * shown)
+        n += 1
+    }
+    for k in 0..drops.len() / DROP {
+        let d = k * DROP
+        let r = drops[d + 4]
+        if r <= 0.0 || n >= most { continue }
+        // Fast drops are drawn out behind.
+        let tail = std.f32.min(r * 3.2, std.f32.abs(drops[d + 3]) * 0.011)
+        let speed = std.f32.max(1.0, std.f32.sqrt(drops[d + 2] * drops[d + 2] + drops[d + 3] * drops[d + 3]))
+        put(mut out, n, drops[d], drops[d + 1], r + 0.7, drops[d] - drops[d + 2] / speed * tail, drops[d + 1] - drops[d + 3] / speed * tail, r * 0.35 + 0.4)
+        n += 1
+    }
+    n
+}
+
+pub fn put(mut out: [f32], n: u64, x: f32, y: f32, r: f32, to_x: f32, to_y: f32, to_r: f32) {
+    let at = n * STROKE
+    out[at] = x
+    out[at + 1] = y
+    out[at + 2] = r
+    out[at + 3] = to_x
+    out[at + 4] = to_y
+    out[at + 5] = to_r
+}
+
+/// A drip bends more the further down, and a short one hardly at all.
+priv fn tip_x(x: f32, lean: f32, down: f32) -> f32 {
+    let far = std.f32.min(1.0, down / 60.0)
+    x + lean * far * far
+}
+
+pub fn hold(x: f32, most: f32) -> f32 { std.f32.max(-most, std.f32.min(most, x)) }

@@ -1,0 +1,113 @@
+/// A thread of blood between the edge it was pulled from and the hand that pulls it. It gets thinner as it gets
+/// longer, gathers into beads, and tears where it is thinnest: the upper part jumps back, the rest falls.
+///
+/// It is a chain of nodes, the first at the edge. Pixels and seconds, as everywhere on the blocks.
+namespace liquid
+
+/// A node: x, y, its speed (2), and how much blood is between it and the next one, in square pixels.
+pub const NODE: u64 = 5
+
+priv const PULL: f32 = 9000.0
+/// Thinner than this it tears.
+priv const TEARS: f32 = 0.55
+/// Up to this length it holds, however it is jerked.
+priv const HOLDS: f32 = 150.0
+
+/// The two ends: where it leaves the edge, and the hand. `held` is whether the hand has not let go.
+@derive(Copy)
+pub struct Ends { x: f32, y: f32, hand_x: f32, hand_y: f32, held: bool }
+
+/// Half the width of a link: the same blood on a longer way is thinner.
+pub fn thickness(nodes: [f32], i: u64) -> f32 {
+    let (a, b) = (i * NODE, (i + 1) * NODE)
+    let (dx, dy) = (nodes[b] - nodes[a], nodes[b + 1] - nodes[a + 1])
+    std.f32.min(5.2, nodes[a + 4] / (2.0 * std.f32.max(1.0, std.f32.sqrt(dx * dx + dy * dy))))
+}
+
+/// Moves the first `count` nodes on. Answers how many are left: fewer, once it has torn.
+pub fn stretch(mut nodes: [f32], count: u64, ends: Ends, dt: f32) -> u64 {
+    if count < 3 || count * NODE > nodes.len() { return count }
+    let last = count - 1
+    // Every link pulls at its two nodes, the harder the longer it is, and resists being drawn out fast.
+    for i in 0..last {
+        let (a, b) = (i * NODE, (i + 1) * NODE)
+        let (px, py) = ((nodes[b] - nodes[a]) * PULL, (nodes[b + 1] - nodes[a + 1]) * PULL)
+        let (qx, qy) = ((nodes[b + 2] - nodes[a + 2]) * 26.0, (nodes[b + 3] - nodes[a + 3]) * 26.0)
+        nodes[a + 2] += (px + qx) * dt
+        nodes[a + 3] += (py + qy) * dt
+        nodes[b + 2] -= (px + qx) * dt
+        nodes[b + 3] -= (py + qy) * dt
+    }
+    let calm = 1.0 - std.f32.min(0.5, dt * 5.0)
+    // The end that is held goes with the hand. Without a hand, the blood flows back into the edge.
+    let free = if ends.held { last } else { count }
+    if !ends.held { for i in 0..last { nodes[i * NODE + 4] *= 1.0 - dt * 4.0 } }
+    for i in 1..free {
+        let a = i * NODE
+        nodes[a + 2] *= calm
+        nodes[a + 3] = nodes[a + 3] * calm + 700.0 * dt
+        nodes[a] += nodes[a + 2] * dt
+        nodes[a + 1] += nodes[a + 3] * dt
+        // It may jump over the edge, but not far.
+        if nodes[a + 1] < ends.y - 5.0 {
+            nodes[a + 1] = ends.y - 5.0
+            nodes[a + 3] *= -0.3
+        }
+    }
+    nodes[0] = ends.x
+    nodes[1] = ends.y
+    nodes[2] = 0.0
+    nodes[3] = 0.0
+    if ends.held {
+        let a = last * NODE
+        // It follows a quick hand a little late, or it would tear at the first jerk.
+        let near = std.f32.min(1.0, dt * 28.0)
+        nodes[a] += (ends.hand_x - nodes[a]) * near
+        nodes[a + 1] += (ends.hand_y - nodes[a + 1]) * near
+        nodes[a + 2] = 0.0
+        nodes[a + 3] = 0.0
+    }
+    // Blood runs from the thin links to the thick ones: that makes the beads, and in the end the tear.
+    for i in 0..last - 1 {
+        let (here, there) = (thickness(nodes, i), thickness(nodes, i + 1))
+        let (a, b) = (i * NODE + 4, (i + 1) * NODE + 4)
+        let run = (here - there) * 5.0 * dt
+        let moved = std.f32.max(-nodes[a] * 0.1, std.f32.min(nodes[b] * 0.1, run))
+        nodes[a] += moved
+        nodes[b] -= moved
+    }
+    let (dx, dy) = (nodes[last * NODE] - ends.x, nodes[last * NODE + 1] - ends.y)
+    if dx * dx + dy * dy < HOLDS * HOLDS { return count }
+    for i in 1..last { if thickness(nodes, i) < TEARS { return i + 1 } }
+    count
+}
+
+/// What was below the tear becomes drops: a big one at the hand, and small ones along the way.
+pub fn torn(nodes: [f32], from: u64, count: u64, mut drops: [f32]) {
+    let blood: f32 = 0.0
+    for i in from..count - 1 { blood += nodes[i * NODE + 4] }
+    let end = (count - 1) * NODE
+    release(mut drops, nodes[end], nodes[end + 1], nodes[end + 2] * 0.1, 30.0, std.f32.max(2.6, std.f32.min(6.0, std.f32.sqrt(blood * 0.3))))
+    for i in from + 1..count - 1 {
+        if (i - from) % 3 != 0 { continue }
+        let a = i * NODE
+        release(mut drops, nodes[a], nodes[a + 1], nodes[a + 2] * 0.15, nodes[a + 3] * 0.15, 1.5)
+    }
+}
+
+/// Draws the first `count` nodes as one tapered line with a bead at its end. Answers how many strokes that took.
+/// `bead` is the least radius of the bead.
+pub fn thread_drawn(nodes: [f32], count: u64, bead: f32, mut out: [f32]) -> u64 {
+    if count < 2 || count * NODE > nodes.len() || count * STROKE > out.len() { return 0 }
+    let last = count - 1
+    let before = std.f32.min(5.0, thickness(nodes, 0) + 1.0)
+    for i in 0..last {
+        let (a, b) = (i * NODE, (i + 1) * NODE)
+        let next = if i + 1 < last { (thickness(nodes, i) + thickness(nodes, i + 1)) / 2.0 } else { std.f32.max(2.2, thickness(nodes, i)) }
+        put(mut out, i, nodes[a], nodes[a + 1], if i == 0 { before } else { -before }, nodes[b], nodes[b + 1], -next)
+        before = next
+    }
+    let end = last * NODE
+    put(mut out, last, nodes[end], nodes[end + 1] - 1.0, std.f32.max(bead, before + 0.9), nodes[end], nodes[end + 1] + 1.0, std.f32.max(bead, before + 0.9))
+    count
+}

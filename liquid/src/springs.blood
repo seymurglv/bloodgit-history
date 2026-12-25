@@ -1,0 +1,146 @@
+/// Thick blood that shows a number: strands as long as something is big, and beads that lie where two numbers
+/// meet. Springs pull both to their places, so they swing when a number changes, and give way to the pointer.
+///
+/// Like the blood on the blocks it is in pixels and seconds, each thing a row in a plain list, and the answer is
+/// a list of tapered strokes.
+namespace liquid
+
+/// A strand of a curtain: x, where it belongs, its speed; its length, the length it should have, its speed; the
+/// radius of its bead, the one it should have; how far it leans, how fast that changes; a number of its own (0..1).
+pub const STRAND: u64 = 11
+/// How many strokes one strand is drawn with.
+pub const LINKS: u64 = 13
+/// A bead: x, y, its speed (2), where it belongs (2), its radius, how far its tail is from it (2), whether it stays
+/// where it is when the pointer comes.
+pub const BEAD: u64 = 10
+
+priv const REACH: f32 = 74.0
+
+/// How far something gives that is pulled by `x`: less and less, and never `most`.
+priv fn gives(x: f32, most: f32) -> f32 { x * most / (most + std.f32.abs(x)) }
+
+/// Moves the strands. `held` is the strand the hand has taken hold of, the first being 1, or 0. Answers how lively
+/// they still are.
+pub fn swing(mut strands: [f32], touch: Touch, dt: f32, held: u64 = 0) -> f32 {
+    let lively: f32 = 0.0
+    for n in 0..strands.len() / STRAND {
+        let s = n * STRAND
+        strands[s + 2] += ((strands[s + 1] - strands[s]) * 90.0 - strands[s + 2] * 13.0) * dt
+        strands[s] += strands[s + 2] * dt
+        // It falls faster than it is drawn up again.
+        let want = strands[s + 4] - strands[s + 3]
+        strands[s + 5] += (want * 70.0 - strands[s + 5] * 10.5) * dt
+        strands[s + 3] = std.f32.max(0.0, strands[s + 3] + strands[s + 5] * dt)
+        strands[s + 6] += (strands[s + 7] - strands[s + 6]) * std.f32.min(1.0, dt * 6.0)
+        // The tip stays behind when the root goes aside, and a long strand swings slower.
+        let long = strands[s + 3]
+        let bend = -strands[s + 2] * 0.12
+        if held == n + 1 {
+            // It goes with the hand, and pulls back.
+            let (down, aside) = (gives(touch.y - strands[s + 6] - strands[s + 4], 190.0), gives(touch.x - strands[s], 170.0))
+            strands[s + 5] = (strands[s + 4] + down - strands[s + 3]) * 22.0
+            strands[s + 3] = std.f32.max(14.0, strands[s + 3] + strands[s + 5] * dt)
+            strands[s + 9] = (aside - strands[s + 8]) * 22.0
+            strands[s + 8] += strands[s + 9] * dt
+            lively = 100.0
+            continue
+        }
+        strands[s + 9] += ((bend - strands[s + 8]) * 6400.0 / (long + 60.0) - strands[s + 9] * 2.6) * dt
+        if touch.on && touch.y < long + 16.0 && touch.y > -10.0 {
+            let deep = std.f32.min(1.0, std.f32.max(0.0, touch.y) / (long + 1.0))
+            let far = std.f32.abs(touch.x - strands[s] - strands[s + 8] * deep * deep)
+            if far < 26.0 { strands[s + 9] += touch.u * dt * 7.0 * deep * (1.0 - far / 26.0) }
+        }
+        strands[s + 9] = within(strands[s + 9], 500.0)
+        // One that was pulled aside swings back from there.
+        strands[s + 8] = within(strands[s + 8] + strands[s + 9] * dt, std.f32.max(34.0, std.f32.abs(strands[s + 8]) * 0.995))
+        let speed = std.f32.max(std.f32.abs(strands[s + 2]), std.f32.max(std.f32.abs(strands[s + 5]), std.f32.abs(strands[s + 9])))
+        lively = std.f32.max(lively, std.f32.max(speed, std.f32.abs(want) * 4.0))
+    }
+    lively
+}
+
+/// Draws every strand with `LINKS` strokes: wide where it leaves the edge, a neck, and the bead.
+pub fn strands_drawn(strands: [f32], mut out: [f32]) -> u64 {
+    let count = std.num.min(strands.len() / STRAND, out.len() / STROKE / LINKS)
+    for n in 0..count {
+        let s = n * STRAND
+        let (x, long, r, lean) = (strands[s], strands[s + 3], strands[s + 6], strands[s + 8])
+        let neck = r * (0.36 + 0.1 * strands[s + 10])
+        // Drawn out fast, it gets thinner.
+        let thin = 1.0 / (1.0 + std.f32.max(0.0, strands[s + 5]) * 0.0009)
+        let (px, py, pr) = (x, -3.0f32, r * 1.25)
+        let links = LINKS - 1
+        for j in 1..links + 1 {
+            // More of them where it changes: at the root and in the bead.
+            let even = j.to_f32() / links.to_f32()
+            let t = if j == links { 1.0 } else { even - 0.115 * wave(even * 6.2831853) }
+            let root = std.f32.max(0.0, 1.0 - t * long / (r * 3.2 + 1.0))
+            let bulb = std.f32.max(0.0, 1.0 - (1.0 - t) * long / (r * 3.0 + 1.0))
+            let ripple = 1.0 + 0.09 * wave(t * long * 0.045 + strands[s + 10] * 30.0)
+            let wide = neck * thin * ripple + (r * 1.25 - neck) * root * root + (r - neck) * bulb * bulb * (3.0 - 2.0 * bulb)
+            let (to_x, to_y) = (x + lean * t * t, long * t)
+            stroke(mut out, n * LINKS + j - 1, px, py, if j == 1 { pr } else { -pr }, to_x, to_y, -wide)
+            px = to_x
+            py = to_y
+            pr = wide
+        }
+        stroke(mut out, n * LINKS + links, px, py, -r, px, py + r * 0.5, r)
+    }
+    count * LINKS
+}
+
+/// Moves the beads: each to its place, and away from the pointer. Answers how lively they still are.
+pub fn lie_about(mut beads: [f32], touch: Touch, dt: f32) -> f32 {
+    let lively: f32 = 0.0
+    for n in 0..beads.len() / BEAD {
+        let b = n * BEAD
+        let (x, y) = (beads[b], beads[b + 1])
+        let (gx, gy) = (beads[b + 4], beads[b + 5])
+        let (ax, ay) = ((gx - x) * 150.0 - beads[b + 2] * 15.0, (gy - y) * 150.0 - beads[b + 3] * 15.0)
+        if touch.on && beads[b + 9] <= 0.0 {
+            let (dx, dy) = (gx - touch.x, gy - touch.y)
+            let far = std.f32.sqrt(dx * dx + dy * dy)
+            if far < REACH && far > 0.01 {
+                let near = 1.0 - far / REACH
+                ax += dx / far * near * near * 4200.0
+                ay += dy / far * near * near * 4200.0
+            }
+        }
+        beads[b + 2] += ax * dt
+        beads[b + 3] += ay * dt
+        beads[b] = x + beads[b + 2] * dt
+        beads[b + 1] = y + beads[b + 3] * dt
+        lively = std.f32.max(lively, std.f32.abs(beads[b + 2]) + std.f32.abs(beads[b + 3]))
+    }
+    lively
+}
+
+/// How many strokes one bead is drawn with.
+pub const PARTS: u64 = 2
+
+/// Draws every bead as a round body and a tail, which its own speed draws out as well.
+pub fn beads_drawn(beads: [f32], mut out: [f32]) -> u64 {
+    let count = std.num.min(beads.len() / BEAD, out.len() / STROKE / PARTS)
+    for n in 0..count {
+        let b = n * BEAD
+        let r = beads[b + 6]
+        let (x, y) = (beads[b], beads[b + 1])
+        let (tx, ty) = (beads[b + 7] - beads[b + 2] * 0.03, beads[b + 8] - beads[b + 3] * 0.03)
+        stroke(mut out, n * PARTS, x, y, r * 0.94, x + 0.1, y, r * 0.94)
+        stroke(mut out, n * PARTS + 1, x + tx * 0.2, y + ty * 0.2, r * 0.62, x + tx, y + ty, 0.2)
+    }
+    count * PARTS
+}
+
+priv fn stroke(mut out: [f32], n: u64, x: f32, y: f32, r: f32, to_x: f32, to_y: f32, to_r: f32) {
+    let at = n * STROKE
+    out[at] = x
+    out[at + 1] = y
+    out[at + 2] = r
+    out[at + 3] = to_x
+    out[at + 4] = to_y
+    out[at + 5] = to_r
+}
+
+priv fn within(x: f32, most: f32) -> f32 { std.f32.max(-most, std.f32.min(most, x)) }

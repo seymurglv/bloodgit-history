@@ -1,0 +1,51 @@
+/// Repositories chosen by hand for the random button: known, alive and of every kind.
+namespace bloodgit
+
+pub const PICKS: [str; 189] = [
+    "anomalyco/blood", "react/react", "vuejs/core", "vuejs/vue", "sveltejs/svelte", "angular/angular",
+    "solidjs/solid", "vercel/next.js", "nodejs/node", "denoland/deno", "oven-sh/bun", "rust-lang/rust",
+    "golang/go", "ziglang/zig", "microsoft/vscode", "neovim/neovim", "zed-industries/zed",
+    "ghostty-org/ghostty", "star-history/star-history", "tailwindlabs/tailwindcss", "vitejs/vite",
+    "ollama/ollama", "ggml-org/llama.cpp", "bigskysoftware/htmx", "astral-sh/uv", "BurntSushi/ripgrep",
+    "redis/redis", "torvalds/linux", "microsoft/TypeScript", "python/cpython", "withastro/astro",
+    "supabase/supabase", "duckdb/duckdb", "helix-editor/helix", "junegunn/fzf", "sharkdp/bat",
+    "jesseduffield/lazygit", "astral-sh/ruff", "django/django", "pallets/flask", "fastapi/fastapi",
+    "pytorch/pytorch", "tokio-rs/tokio", "tauri-apps/tauri", "electron/electron", "bevyengine/bevy",
+    "godotengine/godot", "raysan5/raylib", "ocornut/imgui", "mrdoob/three.js", "d3/d3", "jquery/jquery",
+    "webpack/webpack", "evanw/esbuild", "biomejs/biome", "prettier/prettier", "eslint/eslint",
+    "swc-project/swc", "nuxt/nuxt", "remix-run/remix", "preactjs/preact", "alpinejs/alpine", "QwikDev/qwik",
+    "lit/lit", "JuliaLang/julia", "JetBrains/kotlin", "swiftlang/swift", "elixir-lang/elixir",
+    "crystal-lang/crystal", "gleam-lang/gleam", "nim-lang/Nim", "vlang/v", "odin-lang/Odin", "roc-lang/roc",
+    "carbon-language/carbon-lang", "modular/modular", "clojurenative/clojurenative", "uiua-lang/uiua",
+    "ruby/ruby", "php/php-src", "ocaml/ocaml", "vim/vim", "lapce/lapce", "alacritty/alacritty",
+    "kovidgoyal/kitty", "wezterm/wezterm", "tmux/tmux", "zellij-org/zellij", "sharkdp/fd",
+    "sharkdp/hyperfine", "ajeetdsouza/zoxide", "starship/starship", "dandavison/delta", "jqlang/jq",
+    "aristocratos/btop", "casey/just", "atuinsh/atuin", "eza-community/eza", "httpie/cli", "tldr-pages/tldr",
+    "charmbracelet/bubbletea", "charmbracelet/glow", "nvbn/thefuck", "asciinema/asciinema", "nushell/nushell",
+    "fish-shell/fish-shell", "valkey-io/valkey", "postgres/postgres", "ClickHouse/ClickHouse",
+    "cockroachdb/cockroach", "pocketbase/pocketbase", "tursodatabase/turso", "meilisearch/meilisearch",
+    "qdrant/qdrant", "tigerbeetle/tigerbeetle", "moby/moby", "hashicorp/terraform", "opentofu/opentofu",
+    "caddyserver/caddy", "traefik/traefik", "grafana/grafana", "prometheus/prometheus", "tailscale/tailscale",
+    "juanfont/headscale", "firecracker-microvm/firecracker", "NixOS/nixpkgs", "pandas-dev/pandas",
+    "pola-rs/polars", "numpy/numpy", "scikit-learn/scikit-learn", "keras-team/keras", "streamlit/streamlit",
+    "Textualize/rich", "Textualize/textual", "3b1b/manim", "serde-rs/serde", "tokio-rs/axum", "emilk/egui",
+    "DioxusLabs/dioxus", "leptos-rs/leptos", "gohugoio/hugo", "git/git", "curl/curl", "FFmpeg/FFmpeg",
+    "obsproject/obs-studio", "nothings/stb", "ggml-org/whisper.cpp", "karpathy/nanoGPT", "karpathy/llm.c",
+    "karpathy/micrograd", "karpathy/nanochat", "id-Software/DOOM", "microsoft/terminal",
+    "LadybirdBrowser/ladybird", "SerenityOS/serenity", "jart/cosmopolitan", "antirez/kilo",
+    "juliangarnier/anime", "motiondivision/motion", "greensock/GSAP", "mermaid-js/mermaid", "tldraw/tldraw",
+    "animate-css/animate.css", "lucide-icons/lucide", "simple-icons/simple-icons", "rsms/inter",
+    "tonsky/FiraCode", "JetBrains/JetBrainsMono", "KaTeX/KaTeX", "phaserjs/phaser", "pixijs/pixijs",
+    "pmndrs/react-three-fiber", "usememos/memos", "paperless-ngx/paperless-ngx", "immich-app/immich",
+    "home-assistant/core", "jellyfin/jellyfin", "localsend/localsend", "pi-hole/pi-hole",
+    "syncthing/syncthing", "mastodon/mastodon", "go-gitea/gitea", "bluesky-social/social-app",
+    "kelseyhightower/nocode", "gabrielecirulli/2048", "EnterpriseQualityCoding/FizzBuzzEnterpriseEdition",
+    "hakimel/reveal.js", "mame/quine-relay", "dylanaraps/pure-bash-bible",
+]
+
+/// One of the picks, by a random number. Picks that are on the shelf come first, since they open at
+/// once.
+pub fn pick(shelf: Shelf, dice: u64) -> str {
+    let ready = [i for i in 0..PICKS.len() if shelf.holds(PICKS[i])]
+    if ready.len() == 0 { PICKS[dice % PICKS.len()].clone() } else { PICKS[ready[dice % ready.len()]].clone() }
+}

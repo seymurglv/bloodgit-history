@@ -1,0 +1,70 @@
+namespace liquid
+
+priv const WIDE: u64 = 20
+priv const HIGH: u64 = 14
+
+/// A closed box: its outer cells are walls.
+priv fn box_of() -> Vec<f32> {
+    let open: Vec<f32> = []
+    for row in 0..HIGH { for column in 0..WIDE { open.push(if row == 0 || row == HIGH - 1 || column == 0 || column == WIDE - 1 { 0.0f32 } else { 1.0f32 }) } }
+    open
+}
+
+/// The most that flows into a cell of the box, or out of it, without coming out again.
+priv fn worst(u: [f32], v: [f32], open: [f32]) -> f32 {
+    let most = 0.0f32
+    for at in 0..open.len() { if open[at] > 0.0 { most = std.f32.max(most, std.f32.abs(u[at + 1] - u[at] + v[at + WIDE] - v[at])) } }
+    most
+}
+
+/// Speeds in every direction, and none through a wall.
+priv fn storm(open: [f32], shift: u64, back: u64) -> Vec<f32> {
+    [if open[at] == 0.0 || open[at - back] == 0.0 { 0.0 } else { noise(at + shift, -5.0, 5.0) } for at in 0..open.len()]
+}
+
+test "in a full closed box as much flows out of every cell as into it, and nothing through a wall" {
+    let open = box_of()
+    let full: Vec<f32> = [4.0f32 for _ in 0..WIDE * HIGH]
+    let u = storm(open, 0, 1)
+    let v = storm(open, 500, WIDE)
+    let before = worst(u, v, open)
+    settle(mut u, mut v, open, full, WIDE, 4.0, 1.0, 200)
+    assert before > 5.0
+    assert worst(u, v, open) < 0.001
+    for at in WIDE..open.len() {
+        if open[at] == 0.0 || open[at - 1] == 0.0 { assert u[at] == 0.0 }
+        if open[at] == 0.0 || open[at - WIDE] == 0.0 { assert v[at] == 0.0 }
+    }
+}
+
+test "air takes whatever comes, and a crowded cell pushes its drops out" {
+    let open = box_of()
+    let u = storm(open, 0, 1)
+    let v = storm(open, 500, WIDE)
+    let same_u = u.clone()
+    let empty: Vec<f32> = [0.0f32 for _ in 0..WIDE * HIGH]
+    settle(mut u, mut v, open, empty, WIDE, 4.0, 1.0, 20)
+    assert u == same_u
+    let middle = 7 * WIDE + 10
+    let still_u: Vec<f32> = [0.0f32 for _ in 0..WIDE * HIGH]
+    let still_v: Vec<f32> = [0.0f32 for _ in 0..WIDE * HIGH]
+    let crowded: Vec<f32> = [if at == middle { 8.0f32 } else { 0.0f32 } for at in 0..WIDE * HIGH]
+    settle(mut still_u, mut still_v, open, crowded, WIDE, 4.0, 1.0, 20)
+    assert still_u[middle] < 0.0 && still_u[middle + 1] > 0.0 && still_v[middle] < 0.0 && still_v[middle + WIDE] > 0.0
+}
+
+test "stirred air calms down and never gets faster by itself" {
+    let open = box_of()
+    let u = storm(open, 0, 1)
+    let v = storm(open, 500, WIDE)
+    let old_u: Vec<f32> = [0.0f32 for _ in 0..WIDE * HIGH]
+    let old_v: Vec<f32> = [0.0f32 for _ in 0..WIDE * HIGH]
+    let fastest = 5.0f32
+    for _ in 0..100 {
+        carry(mut u, mut v, mut old_u, mut old_v, WIDE, 0.05, 0.95)
+        let now = 0.0f32
+        for i in 0..u.len() { now = std.f32.max(now, std.f32.max(std.f32.abs(u[i]), std.f32.abs(v[i]))) }
+        assert now <= fastest * 0.9501
+        fastest = now
+    }
+}

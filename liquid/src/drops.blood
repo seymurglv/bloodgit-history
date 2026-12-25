@@ -1,0 +1,96 @@
+/// The drops. Every star is one, and each column of numbers holds one property of all of them.
+namespace liquid
+
+/// How many numbers one instruction works on.
+priv const LANES: u64 = 4
+
+/// Where the pointer is, how fast it goes, and how far around it drops feel it.
+@derive(Copy)
+pub struct Hand { x: f32, y: f32, u: f32, v: f32, reach: f32 }
+
+/// The room the drops can't leave.
+@derive(Copy)
+pub struct Room { left: f32, top: f32, right: f32, bottom: f32 }
+
+/// Lets the drops fall for `dt`, dragged along by the hand, and stops them at the walls. The columns
+/// have the same length, a multiple of four.
+pub fn fall(mut x: [f32], mut y: [f32], mut u: [f32], mut v: [f32], dt: f32, weight: f32, hand: Hand, room: Room) {
+    let near = splat(1.0 / std.f32.max(hand.reach * hand.reach, 0.001))
+    let zero = splat(0.0)
+    let i: u64 = 0
+    while i + LANES <= x.len() {
+        let px = std.simd.f32x4.load_slice(x, i)
+        let py = std.simd.f32x4.load_slice(y, i)
+        let dx = px - splat(hand.x)
+        let dy = py - splat(hand.y)
+        // One where the hand is, nothing at the end of its reach.
+        let pull = std.simd.f32x4.max(splat(1.0) - (dx * dx + dy * dy) * near, zero)
+        let pu = std.simd.f32x4.load_slice(u, i)
+        let pv = std.simd.f32x4.load_slice(v, i) + splat(weight * dt)
+        let nu = pu + (splat(hand.u) - pu) * pull
+        let nv = pv + (splat(hand.v) - pv) * pull
+        let nx = px + nu * splat(dt)
+        let ny = py + nv * splat(dt)
+        let hx = std.simd.f32x4.clamp(nx, room.left, room.right)
+        let hy = std.simd.f32x4.clamp(ny, room.top, room.bottom)
+        std.simd.f32x4.store_slice(hx, mut x, i)
+        std.simd.f32x4.store_slice(hy, mut y, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.select(hx == nx, nu, zero), mut u, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.select(hy == ny, nv, zero), mut v, i)
+        i += LANES
+    }
+}
+
+/// Counts the drops into cells and gives the cells the drops' speeds. `pair_u` and `pair_v` hold two
+/// numbers for each cell, a sum of speeds and a sum of shares, so that one instruction adds to both.
+pub fn pour(x: [f32], y: [f32], u: [f32], v: [f32], mut gu: [f32], mut gv: [f32], mut pair_u: [f32], mut pair_v: [f32], mut full: [f32], wide: u64) {
+    let high = gu.len() / wide
+    let edge = edge_of(wide, high)
+    std.slice.fill(mut pair_u, 0.0)
+    std.slice.fill(mut pair_v, 0.0)
+    std.slice.fill(mut full, 0.0)
+    for i in 0..x.len() {
+        let (a, b) = spots(x[i], y[i], edge, wide.to_f32())
+        share(mut pair_u, a, wide, u[i])
+        share(mut pair_v, b, wide, v[i])
+        full[if b.right >= 0.5 { b.at + 1 } else { b.at }] += 1.0
+    }
+    for at in 0..gu.len() {
+        gu[at] = if pair_u[at * 2 + 1] > 0.0 { pair_u[at * 2] / pair_u[at * 2 + 1] } else { 0.0 }
+        gv[at] = if pair_v[at * 2 + 1] > 0.0 { pair_v[at * 2] / pair_v[at * 2 + 1] } else { 0.0 }
+    }
+}
+
+/// Gives the drops the speed of the cells around them. `change_u` and `change_v` hold what a drop takes
+/// from the grid, and `lively` is how much of its own speed it keeps: all of it splashes, none of it
+/// creeps like honey.
+pub fn follow(x: [f32], y: [f32], mut u: [f32], mut v: [f32], change_u: [f32], change_v: [f32], wide: u64, lively: f32) {
+    let high = change_u.len() / wide
+    let edge = edge_of(wide, high)
+    for i in 0..x.len() {
+        let (a, b) = spots(x[i], y[i], edge, wide.to_f32())
+        u[i] = u[i] * lively + between(change_u, a, wide)
+        v[i] = v[i] * lively + between(change_v, b, wide)
+    }
+}
+
+/// Moves the drops of a resting chart: the stirred air takes them along, and each is drawn back to its
+/// own place under the line. Returns the farthest any of them still has to go.
+pub fn drift(mut x: [f32], mut y: [f32], home_x: [f32], home_y: [f32], gu: [f32], gv: [f32], wide: u64, dt: f32, back: f32) -> f32 {
+    let high = gu.len() / wide
+    let edge = edge_of(wide, high)
+    let farthest = 0.0f32
+    for i in 0..x.len() {
+        let (a, b) = spots(x[i], y[i], edge, wide.to_f32())
+        let u = between(gu, a, wide)
+        let v = between(gv, b, wide)
+        // A few are slower than the rest, so a crowd comes home as a stream and not as a block.
+        let pull = back * (0.55 + 0.45 * ((i % 7).to_f32() / 6.0))
+        let dx = home_x[i] - x[i]
+        let dy = home_y[i] - y[i]
+        x[i] += u * dt + dx * pull
+        y[i] += v * dt + dy * pull
+        farthest = std.f32.max(farthest, std.f32.max(std.f32.abs(dx), std.f32.abs(dy)))
+    }
+    farthest
+}

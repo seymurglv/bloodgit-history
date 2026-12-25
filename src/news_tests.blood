@@ -1,0 +1,65 @@
+/// Hacker News, read without Hacker News.
+namespace bloodgit
+
+/// A Hacker News that finds what it is asked for, and some things nobody meant.
+priv layer Talk: HackerNews {
+    fn search(path: str) -> str fails { Error } {
+        let hits = if path.ends_with("query=github.com%2Fold%2Fname") { hit(1, "The old name", "https://github.com/old/name", 50) }
+            else if path.ends_with("query=github.com%2Fnew%2Fname") { "${hit(2, "The new name", "https://github.com/New/Name/releases", 40)},${hit(9, "Another", "https://github.com/new/name-tools", 90)}" }
+            else if path.ends_with("query=new.dev") { "${hit(3, "On its site", "http://www.new.dev/blog?x=1", 30)},${hit(2, "The new name", "https://github.com/New/Name/releases", 40)}" }
+            else { "" }
+        "{\"nbHits\":1,\"hits\":[$hits,{\"title\":\"Ask HN\",\"url\":null,\"points\":5,\"num_comments\":1,\"created_at_i\":1767700000,\"objectID\":\"8\"}]}".replace("[,", "[")
+    }
+}
+
+priv layer Silent: HackerNews { fn search(path: str) -> str fails { Error } { let _ = path; fail .Transport { detail: "nobody there" } } }
+
+priv fn hit(id: u64, title: str, link: str, points: u64) -> str {
+    "{\"title\":\"$title\",\"url\":\"$link\",\"points\":$points,\"num_comments\":null,\"created_at_i\":1767700000,\"objectID\":\"$id\"}"
+}
+
+priv fn post(id: u64, link: str, points: u64, day: i64) -> Post { Post { id, title: "Post $id", link: link.clone(), points, comments: 0, day } }
+
+test "posts are found by every name and by the homepage, each once" {
+    provide { Talk, std.tasks.PoolTasks } {
+        let posts = read_posts(Haunts.of(Repo.parse("New/Name")?, ["old/name"], "https://new.dev/"))?
+        assert [(p.id, p.points) for p in posts] == [(1u64, 50u64), (2, 40), (3, 30)]
+        assert iso_day(posts[0].day) == "2026-01-06"
+    }
+    provide { Silent, std.tasks.PoolTasks } { assert (try read_posts(Haunts.of(Repo.parse("a/b")?, [], ""))) is .Err(.Transport { .. }) }
+}
+
+test "a post is about a project when it leads to its repository or its own site" {
+    let bun = Haunts.of(Repo.parse("oven-sh/bun")?, [], "https://bun.com")
+    for (title, link) in [
+        ("Zig", "https://github.com/oven-sh/bun/pull/1"), ("Bun 1.4", "https://BUN.com/blog?x"), ("Docs", "https://docs.bun.com/a"),
+        ("Bun: fast", "https://bun.sh/?launch"), ("Bun v1.0", "https://bun.sh/blog/bun-v1.0"), ("Show HN: Bun - fast", "http://www.bun.sh"),
+    ] { assert bun.know(title, link) }
+    for (title, link) in [
+        ("Bun: fast", "https://github.com/oven-sh/bunny"), ("Bun: fast", "https://thenewstack.io/bun"), ("Steamed bun recipes", "https://bun.net"),
+        ("Bun recipes", "https://bun.net"), ("Bun", "https://notbun.com"), ("Bun", ""),
+    ] { assert !bun.know(title, link) }
+}
+
+test "a homepage that is everybody's says nothing about a project" {
+    let repo = Repo.parse("a/b")?
+    for homepage in ["https://github.com/a", "https://github.com", "https://www.youtube.com/watch?v=1", "", "soon"] {
+        let h = Haunts.of(repo, [], homepage)
+        for link in ["https://github.com/a/c", "https://www.youtube.com/watch?v=2", "https://x.dev"] { assert !h.know("b: a thing", link) }
+    }
+    // Only the part of a shared site that is the project's.
+    let uv = Haunts.of(repo, [], "https://docs.astral.sh/uv/")
+    assert uv.know("x", "https://docs.astral.sh/uv/guides") && !uv.know("x", "https://docs.astral.sh/ruff") && !uv.know("x", "https://docs.astral.sh/uvx")
+}
+
+test "the posts beside a rise are the best known from three days before it to its peak" {
+    let posts = [post(1, "https://a.dev/1", 10, 96), post(2, "https://a.dev/2", 20, 97), post(3, "https://a.dev/3", 90, 103), post(4, "https://a.dev/2/", 30, 98),
+        post(5, "https://a.dev/5", 99, 104), post(6, "https://a.dev/6", 25, 100), post(7, "https://a.dev/7", 24, 101)]
+    assert [p.id for p in posts_beside(posts, 100, 103)] == [3u64, 4, 6]
+    assert posts_beside([], 100, 103).len() == 0
+}
+
+test "posts in another shape are an error, and a post without a day is left out" {
+    for odd in ["", "[]", "{\"hits\":{}}", "{\"hits\":[{}]}", "{\"hits\":[{\"objectID\":7,\"created_at_i\":1767700000}]}"] { assert (try parse_posts(odd)) is .Err(.BadData { .. }) }
+    assert parse_posts("{\"hits\":[{\"objectID\":\"7\",\"url\":\"https://a.dev\",\"created_at_i\":-9223372036854775808}]}")?.len() == 0
+}

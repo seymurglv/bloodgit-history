@@ -1,0 +1,85 @@
+/// Reading what visitors ask for: the values after `?` in an address.
+namespace bloodgit
+
+/// Most repositories on one chart.
+pub const MOST_COMPARED: u64 = 5
+/// A narrower chart has no room left between its labels.
+priv const MIN_WIDTH: i64 = 240
+priv const MIN_HEIGHT: i64 = 120
+priv const MAX_SIDE: i64 = 4000
+
+priv fn value(query: [(str, str)], key: str) -> str { http.Form.get_cloned(query, key) ?? "" }
+
+/// A whole number between `low` and `high`, or `.None` when the visitor didn't say.
+priv fn number(query: [(str, str)], key: str, low: i64, high: i64) -> Option<i64> fails { Error } {
+    let text = value(query, key)
+    if text == "" { return .None }
+    let n = std.num.parse_i64(text) ?? low - 1
+    if n < low || n > high { fail .BadQuery { reason: "$key must be a whole number from $low to $high." } }
+    .Some(n)
+}
+
+/// One of a few words; the first one when the visitor didn't say.
+priv fn choice(query: [(str, str)], key: str, words: [str]) -> str fails { Error } {
+    let text = value(query, key)
+    if text == "" { return words[0].clone() }
+    if !words.any({ w => w == text }) { fail .BadQuery { reason: "$key must be one of: ${std.text.join([w.clone() for w in words], ", ")}." } }
+    text
+}
+
+pub fn theme_of(query: [(str, str)], words: [str]) -> Theme fails { Error } {
+    match choice(query, "theme", words)? {
+        "light" => .Light,
+        "dark" => .Dark,
+        _ => .Page,
+    }
+}
+
+/// The names in `repos=a/b,c/d`, each once.
+pub fn repos_of(query: [(str, str)]) -> Vec<Repo> fails { Error } {
+    let repos: Vec<Repo> = []
+    for name in value(query, "repos").split(",") {
+        if name == "" { continue }
+        let repo = Repo.parse(name)?
+        if repos.any({ r => r.key() == repo.key() }) { continue }
+        if repos.len() == MOST_COMPARED { fail .BadQuery { reason: "At most $MOST_COMPARED repositories fit on one chart." } }
+        repos.push(repo)
+    }
+    if repos.len() == 0 { fail .BadQuery { reason: "Name at least one repository: repos=owner/name." } }
+    repos
+}
+
+pub fn look_of(query: [(str, str)]) -> Look fails { Error } {
+    let by_age = choice(query, "align", ["date", "start"])? == "start"
+    Look {
+        width: (number(query, "w", MIN_WIDTH, MAX_SIDE)? ?? 1200).to_u64(),
+        height: (number(query, "h", MIN_HEIGHT, MAX_SIDE)? ?? 420).to_u64(),
+        log: choice(query, "scale", ["linear", "log"])? == "log",
+        by_age,
+        from: number(query, "from", 0, LAST_DAY)?,
+        to: number(query, "to", 0, LAST_DAY)?,
+        theme: theme_of(query, ["page", "light", "dark"])?,
+    }
+}
+
+/// What somebody is typing into a search field.
+pub fn typed_of(query: [(str, str)]) -> str { value(query, "q") }
+
+/// How many places the time machine shows.
+pub fn most_of(query: [(str, str)]) -> u64 fails { Error } { (number(query, "most", 1, TOP_SIZE.to_i64())? ?? 15).to_u64() }
+
+/// The language a ranking is limited to, if any. It must be one that somebody on the shelf is written in.
+pub fn language_of(query: [(str, str)], entries: [Entry]) -> Option<str> fails { Error } {
+    let name = value(query, "language")
+    if name == "" { return .None }
+    if !entries.any({ e => e.language == name }) { fail .BadQuery { reason: "No repository here is written in this language." } }
+    .Some(name)
+}
+
+pub fn order_of(query: [(str, str)]) -> Order fails { Error } {
+    match choice(query, "by", ["stars", "gained", "day"])? {
+        "gained" => .Gained { days: number(query, "days", 1, 3650)? ?? 30 },
+        "day" => .Day,
+        _ => .Stars,
+    }
+}

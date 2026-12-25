@@ -1,0 +1,30 @@
+/// Finding a repository by a part of its name.
+namespace bloodgit
+
+/// Most names in one answer.
+pub const FOUND_SIZE: u64 = 8
+
+/// How well a name fits what was typed; 0 when it doesn't. Whoever types `bun` wants `oven-sh/bun`
+/// before `bundler/bundler`, and both before `ubuntu/ubuntu`.
+priv fn fit(key: str, typed: str) -> u64 {
+    let name = key[(key.find("/") ?? 0) + 1..key.len()]
+    if name == typed || key == typed { 4 }
+    else if name.starts_with(typed) { 3 }
+    else if key.starts_with(typed) { 2 }
+    else if key.contains(typed) { 1 }
+    else { 0 }
+}
+
+/// Where the entries stand whose names, of today or before, fit `typed`: the best fit first, then the
+/// most stars.
+pub fn search(entries: [Entry], typed: str) -> Vec<u64> {
+    let wanted = std.text.ascii_lower_str(typed.trim())
+    if wanted == "" { return [] }
+    let found: Vec<(u64, u64, u64)> = []
+    for at in 0..entries.len() {
+        let grade = fit(entries[at].repo.key(), wanted)
+        for name in entries[at].aliases { grade = std.num.max(grade, fit(std.text.ascii_lower_str(name), wanted)) }
+        if grade > 0 { found.insert_top_k((grade, entries[at].history.total(), at), FOUND_SIZE, { a, b => (a.0, a.1) > (b.0, b.1) }) }
+    }
+    [f.2 for f in found]
+}

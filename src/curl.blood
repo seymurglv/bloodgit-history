@@ -1,0 +1,57 @@
+/// GitHub and Hacker News through curl. Blood's own TLS is young, so curl keeps the connection safe.
+namespace bloodgit
+
+/// What curl prints after the body: the status, and when the hourly limit starts anew if it is used up.
+priv const REPORT: str = "\n%{http_code} %header{x-ratelimit-remaining} %header{x-ratelimit-reset}"
+
+priv const GITHUB: str = "https://api.github.com"
+
+/// curl's arguments for a request to `url`, with `body` for a POST. The token is named, never
+/// written: curl reads `GITHUB_TOKEN` from its environment, so the value stays out of the list of
+/// processes. Needs curl 8.3 or later.
+pub fn curl_args(url: str, body: Option<str>, with_token: bool) -> Vec<str> {
+    let args: Vec<str> = [
+        "-q", "--silent", "--show-error", "--compressed",
+        "--location", "--max-redirs", "3", "--proto", "=https",
+        "--connect-timeout", "5", "--max-time", "30",
+        "--header", "User-Agent: bloodgit-history",
+        "--write-out", REPORT,
+    ]
+    if url.starts_with("$GITHUB/") {
+        args.push("--header")
+        args.push("Accept: application/vnd.github+json")
+    }
+    if with_token {
+        args.push("--variable")
+        args.push("%GITHUB_TOKEN")
+        args.push("--expand-header")
+        args.push("Authorization: Bearer {{GITHUB_TOKEN}}")
+    }
+    if body is .Some(text) {
+        args.push("--data-raw")
+        args.push(text.clone())
+    }
+    args.push(url.clone())
+    args
+}
+
+priv fn curl(url: str, body: Option<str>, with_token: bool) -> str needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("curl")
+    cmd.args = curl_args(url, body, with_token)
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => fail .Transport { detail: output.stderr.trim() },
+        std.sys.IoError { kind, .. } => fail .Transport { detail: "cannot run curl: ${kind.message()}" },
+    }
+    read_answer(out.stdout)?
+}
+
+pub layer Curl(with_token: bool): GitHub needs { std.sys.Process } {
+    fn get(path: str) -> str fails { Error } { curl("$GITHUB$path", .None, with_token)? }
+    fn ask(body: str) -> str fails { Error } { curl("$GITHUB/graphql", .Some(body.clone()), with_token)? }
+    fn has_token() -> bool { with_token }
+}
+
+/// Hacker News is asked without the token: it is GitHub's alone.
+pub layer Algolia: HackerNews needs { std.sys.Process } {
+    fn search(path: str) -> str fails { Error } { curl("https://hn.algolia.com$path", .None, false)? }
+}

@@ -1,0 +1,324 @@
+/// The JSON answers of `/-/api/`. Days are counted from 1970-01-01, and they are GitHub's own.
+namespace bloodgit
+
+@derive(std.Json)
+priv struct ReleaseAnswer { tag: str, day: i64, url: str }
+/// `url` is the post on Hacker News, where people talk about it.
+@derive(std.Json)
+priv struct PostAnswer { title: str, url: str, points: u64, comments: u64, day: i64 }
+@derive(std.Json)
+priv struct JumpAnswer { from: i64, to: i64, stars: u64, release: Option<ReleaseAnswer>, posts: Option<Vec<PostAnswer>> }
+@derive(std.Json)
+priv struct BestAnswer { day: i64, stars: u64, release: Option<ReleaseAnswer>, posts: Option<Vec<PostAnswer>> }
+
+@derive(std.Json, Copy)
+priv struct IssuesAnswer { open: u64, closed: u64 }
+@derive(std.Json, Copy)
+priv struct PullsAnswer { open: u64, merged: u64 }
+/// `share` goes from 0 to 1.
+@derive(std.Json)
+priv struct ShareAnswer { name: str, share: f64 }
+@derive(std.Json)
+priv struct GitHubAnswer {
+    /// The day these numbers were read.
+    read: i64,
+    created: i64,
+    pushed: i64,
+    archived: bool,
+    forks: u64,
+    watchers: u64,
+    issues: Option<IssuesAnswer>,
+    pulls: Option<PullsAnswer>,
+    commits: u64,
+    commits_year: u64,
+    languages: Vec<ShareAnswer>,
+}
+
+@derive(std.Json)
+pub struct RepoAnswer {
+    repo: str,
+    description: str,
+    language: str,
+    /// GitHub's order, at most twelve.
+    topics: Vec<str>,
+    /// An SPDX identifier; `null` when there is no licence or GitHub doesn't recognise it.
+    license: Option<str>,
+    homepage: Option<str>,
+    start: i64,
+    /// Stars of each day from `start`.
+    daily: Vec<u64>,
+    total: u64,
+    /// Stars of the first day that are older than GitHub's dates; 0 for nearly everybody.
+    undated: u64,
+    half_days: u64,
+    best: BestAnswer,
+    /// Too few days to say what is usual, and so which days are jumps.
+    too_young: bool,
+    jump_floor: u64,
+    jumps: Vec<JumpAnswer>,
+    /// A jump that begins before this day and has no release is one whose releases weren't read.
+    releases_since: i64,
+    /// What a finished release does to the stars; `null` when there are too few releases to say, or too many.
+    release_lift: Option<Lift>,
+    habits: Habits,
+    /// What GitHub counts besides stars; `null` when it wasn't read.
+    github: Option<GitHubAnswer>,
+    /// The last day in `daily`.
+    as_of: i64,
+}
+
+@derive(std.Json)
+priv struct OvertakeAnswer { day: i64, passer: str, passed: str, stars: u64 }
+@derive(std.Json)
+priv struct ChaseAnswer { passer: str, passed: str, gap: u64, from: i64, to: Option<i64> }
+@derive(std.Json)
+priv struct CompareAnswer { repos: Vec<RepoAnswer>, overtakes: Vec<OvertakeAnswer>, chases: Vec<ChaseAnswer> }
+
+@derive(std.Json, Copy)
+priv struct DayAnswer { day: i64, stars: u64 }
+@derive(std.Json)
+priv struct PlaceAnswer { repo: str, description: str, language: str, stars: u64, value: u64, best: DayAnswer }
+@derive(std.Json, Copy)
+priv struct PeriodAnswer { from: i64, to: i64 }
+@derive(std.Json)
+priv struct TopAnswer {
+    /// How many repositories the ranking was chosen from.
+    tracked: u64,
+    as_of: i64,
+    /// The days a ranking of gains counts, both included.
+    period: Option<PeriodAnswer>,
+    items: Vec<PlaceAnswer>,
+}
+
+@derive(std.Json)
+priv struct LanguageAnswer { language: str, repos: u64, stars: u64, gained: u64, leader: str }
+@derive(std.Json)
+priv struct LanguagesAnswer { tracked: u64, as_of: i64, items: Vec<LanguageAnswer> }
+
+/// `stars` holds the totals at the end of the days from number `from` on.
+@derive(std.Json)
+priv struct EraAnswer { repo: str, description: str, language: str, from: u64, stars: Vec<u64> }
+@derive(std.Json)
+priv struct DropAnswer { repo: str, language: str, from: u64, stars: Vec<u64> }
+@derive(std.Json)
+priv struct FieldAnswer { tracked: u64, days: Vec<i64>, repos: Vec<DropAnswer> }
+@derive(std.Json)
+priv struct ErasAnswer { tracked: u64, days: Vec<i64>, repos: Vec<EraAnswer> }
+
+@derive(std.Json, Copy)
+priv struct MonthAnswer { rank: u64, of: u64, gained: u64 }
+@derive(std.Json)
+priv struct LanguageRankAnswer { name: str, rank: u64, of: u64 }
+@derive(std.Json, Copy)
+priv struct AgeAnswer { days: i64, rank: u64, of: u64 }
+/// `then` and `later` are its stars at the age of the repository asked about, and a year after that.
+@derive(std.Json)
+priv struct PeerAnswer { repo: str, description: str, language: str, then: u64, later: u64, stars: u64 }
+@derive(std.Json)
+priv struct StandingAnswer {
+    tracked: u64,
+    stars: Rank,
+    forks: Option<Rank>,
+    month: Option<MonthAnswer>,
+    language: Option<LanguageRankAnswer>,
+    age: Option<AgeAnswer>,
+    peers: Vec<PeerAnswer>,
+}
+
+@derive(std.Json)
+priv struct FoundAnswer { repo: str, description: str, language: str, stars: u64 }
+@derive(std.Json)
+priv struct SearchAnswer { items: Vec<FoundAnswer> }
+
+@derive(std.Json)
+priv struct RandomAnswer { repo: str }
+@derive(std.Json)
+priv struct ErrorAnswer { error: str, message: str, repo: str }
+
+/// The page of a release on GitHub. Tags may hold any character a URL can't.
+priv fn release_url(repo: Repo, tag: str) -> str {
+    let url = "https://github.com/${repo.to_str()}/releases/tag/"
+    std.enc.push_percent(mut url, tag, .Component)
+    url
+}
+
+priv fn release_answer(repo: Repo, release: Option<Release>) -> Option<ReleaseAnswer> {
+    if release is .Some(r) { .Some(ReleaseAnswer { tag: r.tag.clone(), day: r.day, url: release_url(repo, r.tag) }) } else { .None }
+}
+
+/// `null` when Hacker News wasn't read: then nobody knows whether there are posts.
+priv fn post_answers(e: Entry, posts: [Post]) -> Option<Vec<PostAnswer>> {
+    if !e.posts_read { return .None }
+    .Some([PostAnswer { title: p.title.clone(), url: "https://news.ycombinator.com/item?id=${p.id}", points: p.points, comments: p.comments, day: p.day } for p in posts])
+}
+
+priv fn some_text(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+/// `issues` and `pulls` are `null` when there never was one: most of these projects turned them off.
+priv fn github_answer(p: Pulse) -> GitHubAnswer {
+    GitHubAnswer {
+        read: p.read,
+        created: p.created,
+        pushed: p.pushed,
+        archived: p.archived,
+        forks: p.forks,
+        watchers: p.watchers,
+        issues: if p.issues_open + p.issues_closed > 0 { .Some(IssuesAnswer { open: p.issues_open, closed: p.issues_closed }) } else { .None },
+        pulls: if p.pulls_open + p.pulls_merged > 0 { .Some(PullsAnswer { open: p.pulls_open, merged: p.pulls_merged }) } else { .None },
+        commits: p.commits,
+        commits_year: p.commits_year,
+        languages: [ShareAnswer { name: l.name.clone(), share: l.thousandths.to_f64() / 1000.0 } for l in p.languages],
+    }
+}
+
+pub fn repo_answer(e: Entry) -> RepoAnswer {
+    let h = e.history
+    RepoAnswer {
+        repo: e.repo.to_str(),
+        description: e.description.clone(),
+        language: e.language.clone(),
+        topics: e.topics.clone(),
+        license: some_text(e.license),
+        homepage: some_text(e.homepage),
+        start: h.start(),
+        daily: h.daily(),
+        total: h.total(),
+        undated: e.insight.undated,
+        half_days: e.insight.half_days,
+        best: BestAnswer { day: e.insight.best_day, stars: e.insight.best_stars, release: release_answer(e.repo, e.insight.best_release), posts: post_answers(e, e.insight.best_posts) },
+        too_young: e.insight.too_young,
+        jump_floor: e.insight.jump_floor,
+        jumps: [JumpAnswer { from: j.from, to: j.to, stars: j.stars, release: release_answer(e.repo, j.release), posts: post_answers(e, j.posts) } for j in e.insight.jumps],
+        releases_since: e.releases_since,
+        release_lift: e.lift,
+        habits: e.habits.clone(),
+        github: if e.pulse is .Some(p) { .Some(github_answer(p)) } else { .None },
+        as_of: h.end(),
+    }
+}
+
+/// `GET /-/api/repo/OWNER/NAME`
+pub fn repo_json(e: Entry) -> str { std.json.encode(repo_answer(e)) }
+
+/// `GET /-/api/compare?repos=A,B`: the repositories in the order asked, who overtook whom, and who is about to.
+pub fn compare_json(entries: [Entry], picked: [u64]) -> str {
+    let all: Vec<History> = [entries[at].history.clone() for at in picked]
+    let names: Vec<str> = [entries[at].repo.to_str() for at in picked]
+    std.json.encode(CompareAnswer {
+        repos: [repo_answer(entries[at]) for at in picked],
+        overtakes: [OvertakeAnswer {
+            day: o.day,
+            passer: names[o.passer].clone(),
+            passed: names[o.passed].clone(),
+            stars: o.stars,
+        } for o in overtakes(all)],
+        chases: [ChaseAnswer { passer: names[c.passer].clone(), passed: names[c.passed].clone(), gap: c.gap, from: c.from, to: c.to } for c in chases(all)],
+    })
+}
+
+/// The last day of any history: today, as far as the shelf knows.
+priv fn latest_day(entries: [Entry]) -> i64 {
+    let day = 0i64
+    for e in entries { day = std.num.max(day, e.history.end()) }
+    day
+}
+
+/// `GET /-/api/place/OWNER/NAME`
+pub fn place_json(entries: [Entry], at: u64) -> str {
+    let e = entries[at]
+    std.json.encode(StandingAnswer {
+        tracked: entries.len(),
+        stars: rank_by_stars(entries, at),
+        forks: rank_by_forks(entries, at),
+        month: if rank_by_gain(entries, at, 30) is .Some((r, gained)) { .Some(MonthAnswer { rank: r.rank, of: r.of, gained }) } else { .None },
+        language: if rank_in_language(entries, at) is .Some(r) { .Some(LanguageRankAnswer { name: e.language.clone(), rank: r.rank, of: r.of }) } else { .None },
+        age: if rank_at_age(entries, at) is .Some((r, days)) { .Some(AgeAnswer { days, rank: r.rank, of: r.of }) } else { .None },
+        peers: [PeerAnswer {
+            repo: entries[p.at].repo.to_str(),
+            description: entries[p.at].description.clone(),
+            language: entries[p.at].language.clone(),
+            then: p.then,
+            later: p.later,
+            stars: entries[p.at].history.total(),
+        } for p in peers(entries, at)],
+    })
+}
+
+/// `GET /-/api/eras?most=N`: every repository that was among the first `most` at the end of a month.
+pub fn eras_json(entries: [Entry], most: u64) -> str {
+    let days = era_days(latest_day(entries))
+    let repos = [EraAnswer {
+        repo: entries[c.at].repo.to_str(),
+        description: entries[c.at].description.clone(),
+        language: entries[c.at].language.clone(),
+        from: c.from,
+        stars: c.stars.clone(),
+    } for c in climbers(entries, days, most)]
+    std.json.encode(ErasAnswer { tracked: entries.len(), days, repos })
+}
+
+/// `GET /-/api/field`: everybody at the end of every month, the one with the most stars first.
+pub fn field_json(entries: [Entry]) -> str {
+    let days = era_days(latest_day(entries))
+    let repos = [DropAnswer {
+        repo: entries[c.at].repo.to_str(),
+        language: entries[c.at].language.clone(),
+        from: c.from,
+        stars: c.stars.clone(),
+    } for c in everybody(entries, days)]
+    std.json.encode(FieldAnswer { tracked: entries.len(), days, repos })
+}
+
+/// `GET /-/api/languages`. Gains are those of the last 30 days, like in the ranking.
+pub fn languages_json(entries: [Entry]) -> str {
+    std.json.encode(LanguagesAnswer {
+        tracked: entries.len(),
+        as_of: latest_day(entries),
+        items: [LanguageAnswer { language: t.name.clone(), repos: t.repos, stars: t.stars, gained: t.gained, leader: entries[t.leader].repo.to_str() } for t in tongues(entries, 30)],
+    })
+}
+
+/// `GET /-/api/top?by=stars|day|gained&days=N&language=NAME`
+pub fn top_json(entries: [Entry], order: Order, language: Option<str> = .None) -> str {
+    let tracked: u64 = 0
+    for e in entries { if language is .Some(only) && e.language != only { continue }; tracked += 1 }
+    let as_of = latest_day(entries)
+    let period: Option<PeriodAnswer> = .None
+    if order is .Gained { days } {
+        let (from, to) = period_of(entries, days)
+        period = .Some(PeriodAnswer { from, to })
+    }
+    let items: Vec<PlaceAnswer> = []
+    for place in ranking(entries, order, language) {
+        let e = entries[place.at]
+        items.push(PlaceAnswer {
+            repo: e.repo.to_str(),
+            description: e.description.clone(),
+            language: e.language.clone(),
+            stars: e.history.total(),
+            value: place.value,
+            best: DayAnswer { day: place.best_day, stars: place.best_stars },
+        })
+    }
+    std.json.encode(TopAnswer { tracked, as_of, period, items })
+}
+
+/// `GET /-/api/find?q=TEXT`
+pub fn search_json(entries: [Entry], typed: str) -> str {
+    std.json.encode(SearchAnswer {
+        items: [FoundAnswer {
+            repo: entries[at].repo.to_str(),
+            description: entries[at].description.clone(),
+            language: entries[at].language.clone(),
+            stars: entries[at].history.total(),
+        } for at in search(entries, typed)],
+    })
+}
+
+/// `GET /-/api/random`
+pub fn random_json(repo: str) -> str { std.json.encode(RandomAnswer { repo: repo.clone() }) }
+
+/// What went wrong, for the interface (`error`) and for people (`message`); `repo` when it concerns one.
+pub fn error_json(e: Error, repo: str) -> str {
+    std.json.encode(ErrorAnswer { error: e.code(), message: e.public_text(), repo: repo.clone() })
+}

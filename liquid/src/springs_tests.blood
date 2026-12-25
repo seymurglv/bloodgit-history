@@ -1,0 +1,77 @@
+namespace liquid
+
+priv fn away() -> Touch { Touch { x: 0.0, y: 0.0, u: 0.0, v: 0.0, on: false, floor: 0.0 } }
+
+priv fn one_strand() -> Vec<f32> { [100.0, 100.0, 0.0, 0.0, 200.0, 0.0, 6.0, 9.0, 0.0, 0.0, 0.5] }
+
+test "a strand comes to its length and its place, and rests there" {
+    let strands = one_strand()
+    strands[1] = 180.0
+    let lively: f32 = 0.0
+    for _ in 0..900 { lively = swing(mut strands, away(), 0.016) }
+    assert std.f32.abs(strands[3] - 200.0) < 0.1
+    assert std.f32.abs(strands[0] - 180.0) < 0.1
+    assert std.f32.abs(strands[6] - 9.0) < 0.1
+    assert std.f32.abs(strands[8]) < 0.2
+    assert lively < 0.6
+}
+
+test "the tip of a strand stays behind when its root goes aside" {
+    let strands = one_strand()
+    strands[3] = 200.0
+    strands[1] = 300.0
+    for _ in 0..12 { swing(mut strands, away(), 0.016) }
+    assert strands[0] > 100.0
+    assert strands[8] < 0.0
+}
+
+test "the pointer sets a strand swinging, but only where it goes through it" {
+    let touched = one_strand()
+    touched[3] = 200.0
+    let missed = one_strand()
+    missed[3] = 200.0
+    swing(mut touched, Touch { x: 104.0, y: 150.0, u: 600.0, v: 0.0, on: true, floor: 0.0 }, 0.016)
+    swing(mut missed, Touch { x: 160.0, y: 150.0, u: 600.0, v: 0.0, on: true, floor: 0.0 }, 0.016)
+    assert touched[9] > 0.0
+    assert missed[9] == 0.0
+}
+
+test "a strand is drawn from the edge to its bead" {
+    let strands = one_strand()
+    strands[3] = 200.0
+    let out = field(0.0, LINKS * STROKE)
+    assert strands_drawn(strands, mut out) == LINKS
+    let last = (LINKS - 1) * STROKE
+    assert out[1] < 0.0
+    assert std.f32.abs(out[last + 1] - 200.0) < 0.01
+    assert out[last + 5] == 6.0
+    // Between them it is thinner than its bead.
+    assert std.f32.abs(out[4 * STROKE + 2]) < 6.0
+}
+
+test "beads give way to the pointer and come back" {
+    let beads: Vec<f32> = [100.0, 100.0, 0.0, 0.0, 100.0, 100.0, 8.0, 0.0, 0.0, 0.0, 100.0, 100.0, 0.0, 0.0, 100.0, 100.0, 8.0, 0.0, 0.0, 1.0]
+    let hand = Touch { x: 90.0, y: 100.0, u: 0.0, v: 0.0, on: true, floor: 0.0 }
+    for _ in 0..200 { lie_about(mut beads, hand, 0.016) }
+    assert beads[0] > 108.0
+    assert beads[BEAD] == 100.0
+    for _ in 0..200 { lie_about(mut beads, away(), 0.016) }
+    assert std.f32.abs(beads[0] - 100.0) < 0.1
+}
+
+test "a strand that is held goes with the hand, and swings back when it is let go" {
+    let strands = one_strand()
+    strands[3] = 200.0
+    let hand = Touch { x: 170.0, y: 290.0, u: 0.0, v: 0.0, on: true, floor: 0.0 }
+    for _ in 0..120 { swing(mut strands, hand, 0.011, 1) }
+    assert strands[3] > 235.0 && strands[3] < 290.0
+    assert strands[8] > 40.0 && strands[8] < 70.0
+    let furthest: f32 = 0.0
+    for _ in 0..1200 {
+        swing(mut strands, away(), 0.011)
+        furthest = std.f32.min(furthest, strands[8])
+    }
+    assert furthest < -10.0
+    assert std.f32.abs(strands[3] - 200.0) < 0.1
+    assert std.f32.abs(strands[8]) < 0.2
+}

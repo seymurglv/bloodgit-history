@@ -1,0 +1,144 @@
+/// The picture a link to the site gets in chats and social networks. Most of them show no SVG, so this
+/// one is drawn pixel by pixel and sent as a PNG file.
+namespace bloodgit
+
+priv const POSTER_WIDTH: f64 = 1200.0
+priv const POSTER_HEIGHT: f64 = 630.0
+priv const MARGIN: f64 = 56.0
+/// Where the drawing starts and ends, from the top.
+priv const LINES_TOP: f64 = 236.0
+priv const LINES_BOTTOM: f64 = 572.0
+priv const NAME_GAP: f64 = 40.0
+/// Notes are this much larger than on a card for a README.
+priv const NOTE_SCALE: f64 = 1.9
+
+/// The poster's paints by number; 0 is its ground. From RED on come the colours of the lines.
+priv const INK: u8 = 1
+priv const MUTE: u8 = 2
+priv const AXIS: u8 = 3
+priv const RED: u8 = 4
+
+/// The fonts of the poster: for names, for texts and for numbers.
+pub struct Fonts { title: Font, text: Font, bold: Font }
+
+pub fn Fonts.read(folder: str) -> Fonts needs { std.sys.Fs } fails { std.sys.IoError, BadFont } {
+    Fonts {
+        title: Font.parse(std.sys.Fs.read(std.path.join(folder, "poster-title.ttf"))?)?,
+        text: Font.parse(std.sys.Fs.read(std.path.join(folder, "poster-text.ttf"))?)?,
+        bold: Font.parse(std.sys.Fs.read(std.path.join(folder, "poster-bold.ttf"))?)?,
+    }
+}
+
+/// A row of a note, `down` under the top of its space, in units of its scale like `size`.
+priv fn put_row(mut c: Canvas, font: Font, n: Note, text: str, size: f64, down: f64, paint: u8) {
+    let high = size * n.scale
+    c.text(font, text, if n.to_left { n.space.right - font.width(text, high) } else { n.space.left }, n.space.top + down * n.scale, high, paint)
+}
+
+/// The line of one repository with its jumps, the ink that runs from it and the notes.
+priv fn put_story(mut c: Canvas, p: Plot, e: Entry, fonts: Fonts) {
+    let h = e.history
+    let placed = notes(p, h, e.insight.jumps, NOTE_SCALE)
+    c.wet(flood(p, h, .Dark, 6.0, 1.0, [n.space for n in placed]), 0, p.top.to_i64().to_u64())
+    for n in placed {
+        if n.pole is .Some(pole) { c.fill(pole.left.to_i64(), pole.top.to_i64(), 2, (pole.bottom - pole.top).to_i64(), MUTE) }
+    }
+    c.line(p.line(h, p.first, p.last), 5.0, RED)
+    for j in e.insight.jumps { c.line(p.line(h, j.from, j.to), 11.0, RED) }
+    for n in placed {
+        put_row(mut c, fonts.bold, n, n.title, 13.0, 14.0, INK)
+        put_row(mut c, fonts.text, n, n.detail, 11.0, 30.0, MUTE)
+    }
+}
+
+/// How wide the names stand side by side in letters of `size` pixels. A name takes no less room than the
+/// number under it.
+priv fn row_width(names: [str], totals: [str], fonts: Fonts, size: f64) -> f64 {
+    let wide = -NAME_GAP
+    for i in 0..names.len() { wide += NAME_GAP + std.f64.max(fonts.title.width(names[i], size), fonts.bold.width(totals[i], 26.0)) }
+    wide
+}
+
+/// The letters of several names are at least this large; names too long for that are cut.
+priv const SMALLEST_NAME: f64 = 18.0
+
+/// The names as they fit into `room`, and the size of their letters: as large as they can be.
+priv fn fit_names(names: [str], totals: [str], fonts: Fonts, room: f64) -> (Vec<str>, f64) {
+    let size: f64 = 84.0
+    while size > SMALLEST_NAME && row_width(names, totals, fonts, size) > room { size -= 2.0 }
+    let fitting = [name.clone() for name in names]
+    let letters: u64 = 100
+    while letters > 1 && row_width(fitting, totals, fonts, size) > room {
+        letters -= 1
+        fitting = [cut(name, letters) for name in names]
+    }
+    (fitting, size)
+}
+
+/// The names as large as fits, each over its number of stars. Several stand in the colours of their lines
+/// and leave the site's name its corner.
+priv fn put_names(mut c: Canvas, entries: [Entry], fonts: Fonts) {
+    let alone = entries.len() == 1
+    let totals = [if alone { plural(e.history.total(), "star") } else { commas(e.history.total()) } for e in entries]
+    let room = if alone { POSTER_WIDTH - 2.0 * MARGIN } else { 808.0 }
+    let whole: Vec<str> = if alone { [entries[0].repo.to_str()] } else { short_names([e.repo.clone() for e in entries]) }
+    let (names, size) = fit_names(whole, totals, fonts, room)
+    let x = MARGIN
+    for i in 0..names.len() {
+        let paint = if alone { INK } else { RED + i.to_u8() }
+        c.text(fonts.title, names[i], x, 142.0, size, paint)
+        c.text(fonts.bold, totals[i], x, 196.0, 26.0, paint)
+        x += row_width([names[i].clone()], [totals[i].clone()], fonts, size) + NAME_GAP
+    }
+    let half = entries[0].insight.half_days
+    if alone && half > 0 { c.text(fonts.text, ", half of them in ${plural(half, "day")}", MARGIN + fonts.bold.width(totals[0], 26.0), 196.0, 26.0, MUTE) }
+}
+
+/// The line around circles of radius `r` at these corners, as if a string were pulled tight around them.
+priv fn rounded(corners: [(f64, f64)], r: f64) -> Vec<(f64, f64)> {
+    let line: Vec<(f64, f64)> = []
+    for i in 0..64 {
+        let turn = std.f64.PI * i.to_f64() / 32.0
+        let (dx, dy) = (std.f64.cos(turn), std.f64.sin(turn))
+        let far = corners[0]
+        for c in corners { if c.0 * dx + c.1 * dy > far.0 * dx + far.1 * dy { far = c } }
+        line.push((far.0 + dx * r, far.1 + dy * r))
+    }
+    line
+}
+
+/// The site's sign, a jump between two flat lines on a red tile, 32 units wide as in `web/index.html`, and its name.
+priv fn put_brand(mut c: Canvas, fonts: Fonts) {
+    let name = "BloodGit History"
+    let x = POSTER_WIDTH - MARGIN - fonts.bold.width(name, 24.0)
+    let tile: Vec<Vec<(f64, f64)>> = [rounded([(8.0, 8.0), (24.0, 8.0), (24.0, 24.0), (8.0, 24.0)], 8.0)]
+    let flat: Vec<Vec<(f64, f64)>> = [rounded([(6.0, 8.5), (13.0, 8.5)], 1.5), rounded([(20.0, 23.0), (26.0, 23.0)], 1.5)]
+    let rise: Vec<Vec<(f64, f64)>> = [rounded([(13.0, 8.5), (20.0, 23.0)], 2.75)]
+    c.shape(tile, x - 50.0, 205.0, 1.15, RED)
+    c.shape(flat, x - 50.0, 205.0, 1.15, INK)
+    c.shape(rise, x - 50.0, 205.0, 1.15, INK)
+    c.text(fonts.bold, name, x, 196.0, 24.0, INK)
+}
+
+/// Draws the poster of one repository, or of several together.
+pub fn poster(entries: [Entry], fonts: Fonts) -> Vec<u8> {
+    let c = Canvas.new(POSTER_WIDTH.to_i64().to_u64(), POSTER_HEIGHT.to_i64().to_u64())
+    let p = Plot.fit([e.history.clone() for e in entries], Look {}, 0.0, POSTER_WIDTH, LINES_TOP, LINES_BOTTOM)
+    // Without numbers on the left edge the highest line may as well reach the top.
+    p.high = 1
+    for e in entries { p.high = std.num.max(p.high, e.history.total()) }
+    if entries.len() == 1 { put_story(mut c, p, entries[0], fonts) } else {
+        for i in 0..entries.len() {
+            let h = entries[i].history
+            if p.visible(h, h.start(), h.end()) is .Some((first, last)) { c.line(p.line(h, first, last), 5.0, RED + i.to_u8()) }
+        }
+    }
+    c.fill(0, p.bottom.to_i64(), c.width.to_i64(), 2, AXIS)
+    for (x, text) in day_labels(p, 24.0, POSTER_WIDTH - 24.0, 20.0, 130.0) { c.text(fonts.text, text, x - fonts.text.width(text, 20.0) / 2.0, p.bottom + 36.0, 20.0, MUTE) }
+    put_names(mut c, entries, fonts)
+    put_brand(mut c, fonts)
+    let paints = colors(.Dark)
+    let used: Vec<str> = [paints.ink.clone(), paints.mute.clone(), paints.axis.clone()]
+    for color in paints.series { used.push(color.clone()) }
+    c.png(paints.bg, used, shades(paints, .Dark))
+}

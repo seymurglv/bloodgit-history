@@ -1,0 +1,137 @@
+/// The program: `bloodgit-history serve` and `bloodgit-history sync`.
+namespace bloodgit
+
+/// Star histories of GitHub repositories.
+@derive(cli.Command)
+@cli.Command(name: "bloodgit-history", after_help: "GITHUB_TOKEN  A GitHub token, if set. It needs no scopes. With it GitHub answers 5,000 requests an\n              hour instead of 60, and releases can be read.")
+pub enum Command {
+    /// Serve the site on this computer, for a browser or for a proxy in front of it.
+    Serve {
+        @cli.Command(help: "Port to listen on", default: "8080")
+        port: u16,
+        @cli.Command(help: "Folder with the repositories read so far", default: "data")
+        data: str,
+        @cli.Command(help: "Folder with the interface", default: "web")
+        web: str,
+        @cli.Command(help: "The site's public address, for link previews; http://127.0.0.1:PORT if empty", default: "")
+        origin: str,
+        @cli.Command(help: "Never ask GitHub: show only what is in the data folder")
+        offline: bool,
+    },
+    /// Read repositories from GitHub into the data folder and compare each with GitHub's own count.
+    Sync {
+        @cli.Command(help: "Folder with the repositories read so far", default: "data")
+        data: str,
+        @cli.Command(positional: true, help: "OWNER/NAME; the built-in list if none is given")
+        names: Vec<str>,
+    },
+    /// Read Hacker News again for every repository in the data folder. GitHub isn't asked.
+    Posts {
+        @cli.Command(help: "Folder with the repositories read so far", default: "data")
+        data: str,
+    },
+}
+
+/// Names waiting for the reader at most. More are turned away until it catches up.
+priv const QUEUE: u64 = 64
+
+/// Nobody has anything to send here, so a request with a body is refused.
+priv const LIMITS: http.ServeOptions = http.ServeOptions { config: http.Config { max_body: 0 } }
+
+/// Empties the queue. A closed one would still hand out what is in it.
+priv fn let_go(wanted: std.sync.Channel<Repo>) {
+    let waiting: Vec<Repo> = []
+    let _ = wanted.drain(mut waiting)
+}
+
+priv fn has_token() -> bool needs { std.sys.Env } { std.sys.Env.var_non_empty("GITHUB_TOKEN") is .Some(_) }
+
+priv fn serve(port: u16, data: str, web: str, origin: str, offline: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, std.Malformed, BadFont, http.RouteConflict } {
+    let started = std.sys.Clock.now()
+    let library = Library.new()?
+    library.change_token(has_token())
+    load_records(data, mut library.shelf)?
+    std.sys.Stdio.eprintln("${library.shelf.entries().len()} repositories in ${(std.sys.Clock.now() - started) / 1_000_000} ms")
+    let assets = Assets {
+        web: web.clone(),
+        template: Template.parse(std.sys.Fs.read_text(std.path.join(web, "index.html"))?),
+        fonts: Fonts.read(std.path.join(web, "fonts"))?,
+        origin: if origin == "" { "http://127.0.0.1:$port" } else { origin.clone() },
+    }
+    let shared = std.sync.Shared.new_mutex(move library)
+    defer std.sync.Shared.release_mutex(move shared)
+    let wanted: std.sync.Channel<Repo> = std.sync.Channel.new(QUEUE)
+    defer std.sync.Channel.release(move wanted)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move signals)?
+    let listener = http.listen(port)?
+    defer std.sys.Net.close(move listener)?
+    let mode = if offline { " (offline)" } else if has_token() { "" } else { " (no GITHUB_TOKEN: 60 requests an hour, and releases stay unread)" }
+    std.sys.Stdio.eprintln("${assets.origin}$mode")
+    if offline {
+        provide { Offline, Site(shared, assets) } {
+            http.serve_on_signals(listener, signals, LIMITS, { _ => .Continue })?
+        }
+    } else {
+        provide { Curl(has_token()), Algolia } {
+            scope {
+                let reader = fork { read_wanted(shared, wanted, data) }
+                // The last one first: who still waits is let go, nothing more can be sent for, and the
+                // reader ends after the repository it is reading.
+                defer std.tasks.Task.join_ok(move reader)
+                defer std.sync.Channel.close(wanted)
+                defer let_go(wanted)
+                provide { Queue(wanted), Site(shared, assets) } {
+                    http.serve_on_signals(listener, signals, LIMITS, { _ => .Continue })?
+                }
+            }
+        }
+    }
+}
+
+/// Reads every name into the data folder. The exit status is 1 if any failed.
+priv fn sync(data: str, names: [str]) -> u8
+    needs { GitHub, HackerNews, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    let library = Library.new()?
+    library.change_token(GitHub.has_token())
+    load_records(data, mut library.shelf)?
+    let shared = std.sync.Shared.new_mutex(move library)
+    defer std.sync.Shared.release_mutex(move shared)
+    let failed = false
+    for name in names {
+        let read = try { read_one(shared, data, Repo.parse(name)?) } catch {
+            error => { std.sys.Stdio.eprintln("$name: ${error.full_text()}"); false }
+        }
+        failed = failed || !read
+    }
+    if failed { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let command = try { cli.parse<Command>(std.os.args())? } catch { u => return cli.report(u) }
+        match command {
+            .Serve { port, data, web, origin, offline } => try {
+                serve(port, data, web, origin, offline)?
+                0
+            } catch {
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodgit-history: $path: ${kind.message()}"); 1 }
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("bloodgit-history: index.html is not UTF-8"); 1 }
+                BadFont { reason } => { std.sys.Stdio.eprintln("bloodgit-history: the poster fonts can't be used: $reason"); 1 }
+                e => { std.sys.Stdio.eprintln("bloodgit-history: $e"); 1 }
+            },
+            .Sync { data, names } => provide { Curl(has_token()), Algolia } {
+                try { if names.len() == 0 { sync(data, PICKS)? } else { sync(data, names)? } } catch {
+                    std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodgit-history: $path: ${kind.message()}"); 1 }
+                }
+            },
+            .Posts { data } => provide { Algolia } {
+                try { if read_all_posts(data)? { 0 } else { 1 } } catch {
+                    std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodgit-history: $path: ${kind.message()}"); 1 }
+                }
+            },
+        }
+    }
+}

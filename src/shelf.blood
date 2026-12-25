@@ -1,0 +1,224 @@
+/// The repositories this server holds, in memory.
+namespace bloodgit
+
+/// What is kept of a repository: the facts as GitHub gave them. One JSON file on disk.
+@derive(std.Json, Eq, Show)
+pub struct Record {
+    repo: str,
+    description: str = "",
+    language: str = "",
+    homepage: str = "",
+    topics: Vec<str> = [],
+    /// The SPDX identifier of the licence; `NOASSERTION` when GitHub doesn't recognise it.
+    license: str = "",
+    /// When GitHub was read, in Unix seconds.
+    fetched: i64,
+    /// GitHub's own star count at that moment. The days should add up to it.
+    count: u64,
+    /// The first day of `daily`.
+    start: i64,
+    daily: Vec<u64>,
+    releases: Vec<Release> = [],
+    /// Releases before this day weren't read, so nothing can be said about them.
+    releases_since: i64 = 0,
+    /// Posts on Hacker News; `null` when it wasn't read.
+    posts: Option<Vec<Post>> = .None,
+    /// `null` when it wasn't read.
+    pulse: Option<Pulse> = .None,
+    /// Older names of the repository that lead here.
+    aliases: Vec<str> = [],
+}
+
+/// A repository ready to be drawn: its record, checked and thought through once.
+pub struct Entry {
+    repo: Repo,
+    description: str,
+    language: str,
+    /// Safe to link to; empty when there is none.
+    homepage: str,
+    topics: Vec<str>,
+    /// Empty when there is none that GitHub recognises.
+    license: str,
+    fetched: i64,
+    /// When GitHub was last asked about it, also in vain, in Unix seconds.
+    tried: i64,
+    /// When somebody last asked for it, in Unix seconds. Decides who leaves a full shelf.
+    asked: i64,
+    history: History,
+    insight: Insight,
+    habits: Habits,
+    releases_since: i64,
+    /// Whether Hacker News was read.
+    posts_read: bool,
+    pulse: Option<Pulse>,
+    lift: Option<Lift>,
+    aliases: Vec<str>,
+}
+
+/// Length of the shortcode, such as `:rocket:`, that `s` has at `from`; 0 if there is none.
+priv fn shortcode_len(s: str, from: u64) -> u64 {
+    let end = from + 1
+    while end < s.len() && s.byte(end) != ':' {
+        let c = s.byte(end)
+        if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '+' || c == '-') { return 0 }
+        end += 1
+    }
+    if end < s.len() && end > from + 1 && s.byte(from) == ':' { end + 1 - from } else { 0 }
+}
+
+/// A description without the shortcodes that GitHub shows as pictures.
+pub fn without_shortcodes(description: str) -> str {
+    let words: Vec<str> = []
+    for word in description.split(" ") {
+        let start: u64 = 0
+        while start < word.len() {
+            let n = shortcode_len(word, start)
+            if n == 0 { break }
+            start += n
+        }
+        if start < word.len() { words.push(word[start..word.len()].clone()) }
+    }
+    std.text.join(words, " ")
+}
+
+/// The address an owner gave as the homepage, if it is one of the web: owners can write anything there.
+/// One without a scheme is taken for `http`, as a browser would.
+pub fn web_address(text: str) -> str {
+    let url = text.trim().clone()
+    let low = std.text.ascii_lower_str(url)
+    if !low.contains("://") {
+        url = "http://$url"
+        low = "http://$low"
+    }
+    let host = if low.starts_with("https://") { url[8..url.len()] } else if low.starts_with("http://") { url[7..url.len()] } else { "" }
+    let end = std.bytes.of_str(host).find_index({ c => c == '/' || c == '?' || c == '#' }) ?? host.len()
+    // Nothing that ends an attribute or a line, and no `user@` that hides the real host.
+    let plain = std.bytes.of_str(url).all({ c => c > ' ' && c != '"' && c != '\'' && c != '<' && c != '>' && c != '\\' && c != '`' && c != 127 })
+    if plain && host[0..end].contains(".") && !host[0..end].contains("@") { url } else { "" }
+}
+
+pub fn Entry.from_record(r: Record) -> Entry fails { Error } {
+    let repo = Repo.parse(r.repo)?
+    for name in r.aliases { let _ = Repo.parse(name)? }
+    if r.fetched < 0 { fail .BadData { reason: "not a time: ${r.fetched}" } }
+    let history = History.from_daily(r.start, r.daily)?
+    let insight = Insight.of(history, r.releases, repo.name())
+    if r.posts is .Some(posts) { insight.add_posts(history, posts) }
+    Entry {
+        repo,
+        description: without_shortcodes(r.description),
+        language: r.language.clone(),
+        homepage: web_address(r.homepage),
+        topics: r.topics.clone(),
+        license: if r.license == "NOASSERTION" { "" } else { r.license.clone() },
+        fetched: r.fetched,
+        tried: r.fetched,
+        asked: r.fetched,
+        lift: lift_of(history, r.releases, r.releases_since, (github_day(r.fetched) ?? 0) - 1),
+        habits: habits_of(history, insight),
+        history,
+        insight,
+        releases_since: r.releases_since,
+        posts_read: r.posts is .Some(_),
+        pulse: r.pulse.clone(),
+        aliases: r.aliases.clone(),
+    }
+}
+
+/// Whether it was read without a token, so that releases and activity are missing.
+pub fn Entry.is_bare(e: Entry) -> bool { e.releases_since == LAST_DAY }
+
+/// The last day whose stars were all counted when GitHub was read: the day of the reading wasn't over.
+pub fn Entry.known_until(e: Entry) -> i64 { (github_day(e.fetched) ?? 0) - 1 }
+
+/// Most repositories on the shelf. Visitors decide what is read, so there has to be an end; a full
+/// shelf takes about 90 MB of memory.
+pub const SHELF_SIZE: u64 = 5000
+
+/// Entries and where to find them by name. Names come from visitors, so the map is a keyed one.
+pub struct Shelf {
+    priv entries: Vec<Entry>,
+    priv places: std.SecureMap<str, u64>,
+}
+
+pub fn Shelf.new() -> Shelf needs { std.sys.Random } fails { std.sys.IoError } {
+    Shelf { entries: [], places: std.SecureMap.new()? }
+}
+
+/// Where the entry under this name, or a name it had before, stands.
+pub fn Shelf.find(s: Shelf, repo: Repo) -> Option<u64> { s.places.get_cloned_str(repo.key()) }
+/// The same for a name out of our own lists.
+pub fn Shelf.holds(s: Shelf, name: str) -> bool { s.places.contains_str(std.text.ascii_lower_str(name)) }
+
+pub fn Shelf.entries(s: Shelf) -> [Entry] from { s } { s.entries }
+
+/// Where the entry stands that has this very name today.
+priv fn Shelf.find_today(s: Shelf, key: str) -> Option<u64> {
+    let .Some(at) = s.places.get_cloned_str(key) else { return .None }
+    if s.entries[at].repo.key() == key { .Some(at) } else { .None }
+}
+
+/// Makes every name of an entry lead to it, except an old one that is another repository's name today.
+priv fn Shelf.index(mut s: Shelf, at: u64) {
+    s.places.insert(s.entries[at].repo.key(), at)
+    for name in s.entries[at].aliases {
+        let key = std.text.ascii_lower_str(name)
+        if s.find_today(key) is .None { s.places.insert(key, at) }
+    }
+}
+
+/// Notes that somebody asked for the entry at `at`.
+pub fn Shelf.touch(mut s: Shelf, at: u64, now: i64) { s.entries[at].asked = now }
+
+/// Notes that GitHub was asked about a repository and gave nothing usable.
+pub fn Shelf.note_try(mut s: Shelf, repo: Repo, now: i64) {
+    if s.find(repo) is .Some(at) { s.entries[at].tried = now }
+}
+
+/// Adds an entry, or puts it in the place of the one with the same name. Reading an entry again doesn't
+/// mean that somebody asked for it.
+pub fn Shelf.put(mut s: Shelf, move e: Entry) {
+    let at = s.entries.len()
+    if s.find_today(e.repo.key()) is .Some(known) {
+        at = known
+        e.asked = s.entries[at].asked
+        s.entries[at] = e
+    } else {
+        s.entries.push(e)
+    }
+    s.index(at)
+}
+
+/// Every name that leads to a repository besides `today`, its name of today: `asked`, which GitHub led
+/// there, and those the shelf knows.
+pub fn Shelf.other_names(s: Shelf, asked: Repo, today: Repo) -> Vec<str> {
+    let names: Vec<str> = [asked.key()]
+    for found in [s.find(asked), s.find(today)] {
+        let .Some(at) = found else { continue }
+        names.push(s.entries[at].repo.key())
+        for name in s.entries[at].aliases { names.push(std.text.ascii_lower_str(name)) }
+    }
+    names.sort()
+    names.dedup()
+    names.retain({ name => name != today.key() })
+    names
+}
+
+/// Makes room when there are more than `most` entries: takes off the one that nobody asked for the
+/// longest, and returns its name.
+pub fn Shelf.shed(mut s: Shelf, most: u64) -> Option<Repo> {
+    if s.entries.len() <= most { return .None }
+    let last: u64 = 0
+    for i in 0..s.entries.len() { if s.entries[i].asked < s.entries[last].asked { last = i } }
+    let gone = s.entries[last].repo.clone()
+    s.remove(gone)
+    .Some(gone)
+}
+
+/// Takes the repository off that has this name today, and every name that led to it.
+pub fn Shelf.remove(mut s: Shelf, repo: Repo) {
+    let .Some(at) = s.find_today(repo.key()) else { return }
+    let _ = s.entries.try_remove(at)
+    s.places.clear()
+    for i in 0..s.entries.len() { s.index(i) }
+}

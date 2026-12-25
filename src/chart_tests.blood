@@ -1,0 +1,142 @@
+namespace bloodgit
+
+/// How often `part` occurs in `text`.
+priv fn times(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+/// The value of an attribute, from the first place it occurs.
+priv fn attribute(svg: str, name: str) -> str fails { NotFound } {
+    let start = svg.find("$name=\"")? + name.len() + 2
+    svg[start..svg.find_from("\"", start)?].clone()
+}
+
+test "one point stands for each day" {
+    let h = History.from_daily(100, [2, 0, 2])?
+    let svg = chart([h], [], Look { width: 670, height: 148 })
+    // 600 pixels for 3 days and 100 pixels for 4 stars.
+    assert attribute(svg, "data-plot")? == "56,16,600,100"
+    assert attribute(svg, "data-x")? == "100,102"
+    assert attribute(svg, "data-y")? == "0,4"
+    assert attribute(svg, "data-scale")? == "linear"
+    assert svg.contains("<path class=\"line s1\" d=\"M56 116L256 66L456 66L656 16\"/>")
+}
+
+test "days narrower than a pixel share a point" {
+    let h = History.from_daily(1000, [1 for _ in 0..4000])?
+    let svg = chart([h], [], Look { width: 1070, height: 148 })
+    assert times(svg, "L") == 1000
+    assert svg.contains("M56 116L")
+    assert svg.contains("L1056 16\"/>")
+}
+
+test "a zoom starts at a round number below the line" {
+    let h = History.from_daily(0, [100 for _ in 0..1000])?
+    let svg = chart([h.clone()], [], Look { from: .Some(900), to: .Some(949) })
+    assert attribute(svg, "data-x")? == "900,949"
+    assert attribute(svg, "data-y")? == "90000,96000"
+    // The round step for these 5,000 stars, and no other.
+    for text in [">90K<", ">92K<", ">94K<", ">96K<"] { assert svg.contains(text) }
+    let missed = chart([h], [], Look { from: .Some(5000), to: .Some(6000) })
+    assert attribute(missed, "data-x")? == "0,999"
+    assert attribute(missed, "data-y")? == "0,100000"
+}
+
+test "a logarithmic scale runs from 1 to the next power of ten" {
+    let h = History.from_daily(0, [10, 90, 900])?
+    let svg = chart([h], [], Look { width: 670, height: 148, log: true })
+    assert attribute(svg, "data-y")? == "1,1000"
+    assert attribute(svg, "data-scale")? == "log"
+    assert svg.contains("M56 116L256 82.7L456 49.3L656 16")
+}
+
+test "a logarithmic zoom fits its period, unless that began with nothing" {
+    let h = History.from_daily(0, [100 for _ in 0..1000])?
+    let late = chart([h.clone()], [], Look { from: .Some(300), to: .Some(949), log: true })
+    assert attribute(late, "data-y")? == "20000,100000"
+    assert late.contains(">40K<")
+    let early = chart([h], [], Look { from: .Some(2), to: .Some(949), log: true })
+    assert attribute(early, "data-y")? == "100,100000"
+    assert early.contains(">1K<") && !early.contains(">25K<")
+}
+
+test "a period without a new star is a line at the bottom" {
+    let quiet: Vec<u64> = [if i == 0 { 500 } else { 0 } for i in 0..100]
+    let svg = chart([History.from_daily(0, quiet)?], [], Look { width: 670, height: 148, from: .Some(50), to: .Some(52) })
+    assert attribute(svg, "data-y")? == "500,501"
+    assert svg.contains("d=\"M56 116L256 116L456 116L656 116\"")
+}
+
+test "labels stand in the middle of their days and never touch" {
+    let h = History.from_daily(20000, [5 for _ in 0..3])?
+    let svg = chart([h], [], Look { width: 670, height: 148 })
+    // 200 pixels for a day: the first label at 156.
+    assert svg.contains("text-anchor=\"middle\" x=\"156\" y=\"136\">4 Oct</text>")
+    let old = [History.from_daily(0, [1 for _ in 0..4000])?, History.from_daily(0, [1 for _ in 0..40])?]
+    let aged = chart(old, [], Look { width: 700, by_age: true })
+    assert aged.contains(">Day one<") && !aged.contains(">Year 1<") && aged.contains(">Year 2<")
+}
+
+test "months on the bottom axis come with a year, wherever the edge cuts" {
+    for days in [70u64, 150, 300, 420] {
+        for k in 0i64..40 {
+            let p = Plot.fit([History.from_daily(20000 + k * 9, [1 for _ in 0..days])?], Look {}, 0.0, 1200.0, 100.0, 500.0)
+            let labels = day_labels(p, 24.0, 1176.0, 20.0, 130.0)
+            assert labels.len() > 1
+            if labels.any({ l => l.1.len() == 3 }) { assert labels.any({ l => l.1.contains("20") }) }
+        }
+    }
+}
+
+test "long star labels get the room they need" {
+    let h = History.from_daily(0, [97200, 40, 40, 40])?
+    let svg = chart([h], [], Look { width: 300, height: 148, from: .Some(1), to: .Some(3) })
+    // Six letters of `97.25K` and the distance to the plot.
+    assert attribute(svg, "data-plot")?.starts_with("52,")
+}
+
+test "ages line several histories up from day one" {
+    let lines = [History.from_daily(100, [1, 1, 1, 1])?, History.from_daily(500, [1, 1])?]
+    let svg = chart(lines, [], Look { width: 580, height: 148, by_age: true })
+    assert attribute(svg, "data-x")? == "0,3"
+    assert svg.contains("class=\"line s1\" d=\"M56 116L157 91L")
+    assert svg.contains("class=\"line s2\" d=\"M56 116L157 91L258 66\"")
+    assert svg.contains(">Day one</text>")
+}
+
+test "jumps are drawn over a single line only" {
+    let h = History.from_daily(100, [1, 50, 1])?
+    let jumps = [Jump { from: 101, to: 101, stars: 50, release: .None }]
+    assert times(chart([h.clone()], jumps, Look {}), "class=\"jump\"") == 1
+    assert times(chart([h.clone(), h.clone()], jumps, Look {}), "class=\"jump\"") == 0
+    assert times(chart([h.clone()], jumps, Look { from: .Some(102), to: .Some(102) }), "class=\"jump\"") == 0
+    assert times(chart([h], [], Look { area: true }), "class=\"area\"") == 1
+}
+
+test "only drawings that leave the page carry colours" {
+    let h = History.from_daily(100, [1])?
+    assert !chart([h.clone()], [], Look {}).contains("#")
+    assert chart([h.clone()], [], Look { theme: .Dark }).contains("#E5203F")
+    assert chart([h], [], Look { theme: .Light }).contains("#D3142F")
+}
+
+test "any history and any look give a drawing" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..40 {
+        let lines: Vec<History> = []
+        for _ in 0..rng.range_i64(1, 5) {
+            let days = rng.range_i64(1, 900).to_u64()
+            lines.push(History.from_daily(rng.range_i64(0, LAST_DAY - 900), [rng.range_i64(0, 3000).to_u64() for _ in 0..days])?)
+        }
+        let from = rng.range_i64(0, LAST_DAY)
+        let look = Look {
+            width: rng.range_i64(280, 2000).to_u64(),
+            height: rng.range_i64(120, 1000).to_u64(),
+            log: rng.range_i64(0, 1) == 1,
+            by_age: rng.range_i64(0, 1) == 1,
+            from: if rng.range_i64(0, 1) == 1 { .Some(from) } else { .None },
+            to: .Some(rng.range_i64(from, LAST_DAY)),
+        }
+        let svg = chart(lines, [], look)
+        assert svg.starts_with("<svg ") && svg.ends_with("</svg>")
+        assert !svg.contains("NaN") && !svg.contains("inf")
+    }
+}

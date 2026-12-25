@@ -1,0 +1,48 @@
+/// Where a star stands on the chart.
+namespace liquid
+
+/// What the chart shows: days `from..to`, over pixels `left..right`, and stars over `bottom..top`.
+@derive(Copy)
+pub struct View {
+    from: f32, to: f32, left: f32, right: f32, top: f32, bottom: f32,
+    low: f32, high: f32,
+    /// How much of the scale is logarithmic, and where it then begins.
+    log: f32, floor: f32,
+    /// How much of the chart shows stars per day instead of all stars.
+    daily: f32,
+    /// The last day drawn.
+    end: f32,
+    /// Pixels in a cell of the liquid's grid.
+    cell: f32,
+}
+
+/// The part of the chart's height that `stars` take.
+priv fn level(v: View, stars: f32) -> f32 {
+    let plain = (stars - v.low) / std.f32.max(v.high - v.low, 0.001)
+    if v.log <= 0.0 { return plain }
+    let floor = std.f32.max(v.floor, 0.0001)
+    let steep = std.f32.ln(std.f32.max(stars, floor) / floor) / std.f32.max(std.f32.ln(v.high / floor), 0.001)
+    plain + (steep - plain) * v.log
+}
+
+/// The place of every star. A star stands as high as its number, on some day since it came: number 5,000
+/// is at 5,000 on the scale, right of the day that brought it. When the chart shows stars per day, it is
+/// on its own day, below `heights`, which holds the line's place for each pixel column.
+/// `days` are the days the stars came, `chance` a fixed number for each, 0..1.
+pub fn places(mut home_x: [f32], mut home_y: [f32], days: [f32], chance: [f32], heights: [f32], each: f32, v: View) {
+    let scale = (v.right - v.left) / std.f32.max(v.to - v.from, 0.001)
+    for i in 0..days.len() {
+        let born = days[i]
+        let r = chance[i]
+        // Nearer to its day more often than far from it, so the crowd is thickest along the line.
+        let day = born + (v.end - born) * r * r * (1.0 - v.daily)
+        let x = v.left + (day - v.from) * scale
+        let inside = std.f32.max(v.left, std.f32.min(x, v.right))
+        let column = std.num.min((inside - v.left).to_u32().to_u64(), heights.len() - 1)
+        let line = heights[column]
+        let total = v.bottom - level(v, (i.to_f32() + 0.5) * each) * (v.bottom - v.top)
+        let pace = v.bottom - (v.bottom - line) * (r * 97.0).fract()
+        home_x[i] = x / v.cell
+        home_y[i] = (total + (pace - total) * v.daily) / v.cell
+    }
+}

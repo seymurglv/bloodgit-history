@@ -1,0 +1,171 @@
+namespace bloodgit
+
+priv const HOUR: i64 = 3600
+
+/// Remembers the names it is given; `room` is how many it takes.
+priv layer Notebook(names: std.sync.Shared<std.sync.Mutex<Vec<str>>>, room: u64): Courier {
+    fn send(repo: Repo) fails { Error } {
+        let taken = names.with_mutex({ mut list =>
+            let free = list.len() < room
+            if free { list.push(repo.to_str()) }
+            free
+        })
+        if !taken { fail .Busy }
+    }
+}
+
+priv fn library() -> Library {
+    Library { shelf: shelf(), has_token: true, errands: std.SecureMap.with_key(std.crypto.SipKey.from_bytes([8; 16])), paused_until: 0, drawings: std.SecureMap.with_key(std.crypto.SipKey.from_bytes([9; 16])) }
+}
+
+test "a repository is sent for once, and everybody hears how far it is" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 10) } {
+        let lib = library()
+        let bun = Repo.parse("oven-sh/bun")?
+        assert (try lib.get(bun, 0)) == .Err(.Pending { done: 0, pages: 0 })
+        assert (try lib.get(Repo.parse("Oven-sh/Bun")?, 1)) == .Err(.Pending { done: 0, pages: 0 })
+        lib.note(bun, 6, 10)
+        assert (try lib.get(bun, 2)) == .Err(.Pending { done: 6, pages: 10 })
+        assert names.with_mutex({ mut list => list.clone() }) == ["oven-sh/bun"]
+        assert lib.bring(bun, entry("oven-sh/bun", 5, [])?) == .None
+        assert lib.get(bun, 4)? == 0
+    }
+}
+
+test "an old entry is served as it is and read again" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 10) } {
+        let lib = library()
+        let repo = Repo.parse("a/b")?
+        lib.shelf.put(entry("a/b", 5, [])?)
+        assert lib.get(repo, 6 * HOUR)? == 0
+        assert names.with_mutex({ mut list => list.len() }) == 0
+        assert lib.get(repo, 6 * HOUR + 1)? == 0
+        assert lib.get(repo, 6 * HOUR + 2)? == 0
+        assert names.with_mutex({ mut list => list.len() }) == 1
+    }
+}
+
+test "a failure is remembered for a while, then tried again" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 10) } {
+        let lib = library()
+        let repo = Repo.parse("a/b")?
+        lib.give_up(repo, .Upstream { status: 500 }, 100)
+        assert (try lib.get(repo, 129)) == .Err(.Upstream { status: 500 })
+        assert (try lib.get(repo, 130)) == .Err(.Pending { done: 0, pages: 0 })
+        lib.give_up(repo, .NotFound, 200)
+        assert (try lib.get(repo, 799)) == .Err(.NotFound)
+        assert (try lib.get(repo, 800)) == .Err(.Pending { done: 0, pages: 0 })
+    }
+}
+
+test "a repository that is gone from GitHub leaves the shelf" {
+    provide { Offline } {
+        let lib = library()
+        let repo = Repo.parse("a/b")?
+        lib.shelf.put(entry("a/b", 5, [])?)
+        lib.give_up(repo, .Transport { detail: "x" }, 1)
+        assert lib.get(repo, 2)? == 0
+        lib.give_up(repo, .NotFound, 3)
+        assert (try lib.get(repo, 4)) == .Err(.NotFound)
+    }
+}
+
+test "while the hourly limit is used up nothing is sent, and what is there is still served" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 10) } {
+        let lib = library()
+        lib.shelf.put(entry("a/b", 5, [])?)
+        lib.give_up(Repo.parse("c/d")?, .Refused { until: 9 * HOUR }, 8 * HOUR)
+        assert (try lib.get(Repo.parse("e/f")?, 8 * HOUR + 1)) == .Err(.Refused { until: 9 * HOUR })
+        assert lib.get(Repo.parse("a/b")?, 8 * HOUR + 1)? == 0
+        assert names.with_mutex({ mut list => list.len() }) == 0
+        assert (try lib.get(Repo.parse("e/f")?, 9 * HOUR)) == .Err(.Pending { done: 0, pages: 0 })
+    }
+}
+
+test "a refusal without a time counts for a minute, never shortens a pause, and none lasts over an hour" {
+    provide { Offline } {
+        let lib = library()
+        let (a, b) = (Repo.parse("a/b")?, Repo.parse("c/d")?)
+        lib.give_up(a, .Refused { until: 0 }, 100)
+        assert (try lib.get(a, 101)) == .Err(.Refused { until: 160 })
+        assert (try lib.get(b, 159)) == .Err(.Refused { until: 160 })
+        lib.give_up(a, .Refused { until: 900 }, 200)
+        lib.give_up(b, .Refused { until: 0 }, 201)
+        assert lib.call_off(a, 202) == .Some(900)
+        assert lib.call_off(a, 900) == .None
+        lib.give_up(a, .Refused { until: 900 * HOUR }, 1000)
+        assert lib.call_off(a, 1001) == .Some(1000 + HOUR)
+    }
+}
+
+test "names that still wait when GitHub closes its door aren't left waiting" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 10) } {
+        let lib = library()
+        let (first, second) = (Repo.parse("a/b")?, Repo.parse("c/d")?)
+        for repo in [first.clone(), second.clone()] { assert (try lib.get(repo, 0)) is .Err(.Pending { .. }) }
+        lib.give_up(first, .Refused { until: 500 }, 1)
+        assert lib.call_off(second, 2) == .Some(500)
+        assert (try lib.get(second, 3)) == .Err(.Refused { until: 500 })
+        assert (try lib.get(second, 500)) == .Err(.Pending { done: 0, pages: 0 })
+    }
+}
+
+test "a new name takes the place of the old one" {
+    let lib = library()
+    let old = Repo.parse("facebook/react")?
+    lib.shelf.put(entry("facebook/react", 5, ["fb/react"])?)
+    lib.shelf.put(entry("x/y", 1, [])?)
+    let names = lib.shelf.other_names(old, Repo.parse("react/react")?)
+    assert names == ["facebook/react", "fb/react"]
+    assert lib.bring(old, entry("react/react", 6, names)?) == .None
+    assert lib.shelf.entries().len() == 2
+    for name in ["react/react", "facebook/react", "fb/react"] { assert stars(lib.shelf, name)? == .Some(6) }
+    // Read again under its new name, it still answers to the old ones.
+    let again = Repo.parse("react/react")?
+    assert lib.shelf.other_names(again, again) == ["facebook/react", "fb/react"]
+}
+
+test "while nobody asks, everything gets its turn, also when one can't be read" {
+    let lib = library()
+    for name in ["a/first", "a/second"] { lib.shelf.put(entry(name, 1, [])?) }
+    let now = DAILY + 100
+    let next = lib.oldest(now) ?? Repo.parse("no/body")?
+    assert next.name() == "first"
+    lib.give_up(next, .Upstream { status: 500 }, now)
+    assert (lib.oldest(now) ?? Repo.parse("no/body")?).name() == "second"
+    lib.give_up(Repo.parse("a/second")?, .Upstream { status: 500 }, now)
+    assert lib.oldest(now + 1) == .None
+    assert lib.oldest(now + DAILY + 1) == .Some(next)
+}
+
+test "a full queue says so and forgets the name" {
+    let names: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex([])
+    defer std.sync.Shared.release_mutex(move names)
+    provide { Notebook(names, 1) } {
+        let lib = library()
+        assert (try lib.get(Repo.parse("a/b")?, 0)) == .Err(.Pending { done: 0, pages: 0 })
+        assert (try lib.get(Repo.parse("c/d")?, 0)) == .Err(.Busy)
+        assert (try lib.get(Repo.parse("c/d")?, 1)) == .Err(.Busy)
+    }
+}
+
+test "a drawing is kept until its repository is read again" {
+    let lib = library()
+    lib.shelf.put(entry("a/b", 5, [])?)
+    assert lib.drawing(0, "poster") == .None
+    lib.keep_drawing(0, "poster", b"ink")
+    assert lib.drawing(0, "poster") == .Some(b"ink".to_vec())
+    assert lib.drawing(0, "light card") == .None
+    lib.shelf.put(Entry { fetched: 86400, ..entry("a/b", 6, [])? })
+    assert lib.drawing(0, "poster") == .None
+}

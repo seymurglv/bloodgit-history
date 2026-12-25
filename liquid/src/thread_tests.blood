@@ -1,0 +1,69 @@
+namespace liquid
+
+priv const COUNT: u64 = 14
+
+/// Straight down from the edge at (100, 0), with 30 square pixels of blood in every link.
+priv fn hanging(long: f32) -> Vec<f32> {
+    let nodes: Vec<f32> = []
+    for i in 0..COUNT {
+        for v in [100.0f32, long * i.to_f32() / 13.0, 0.0, 0.0, 30.0] { nodes.push(v) }
+    }
+    nodes
+}
+
+priv fn pulled_to(y: f32, held: bool) -> Ends { Ends { x: 100.0, y: 0.0, hand_x: 100.0, hand_y: y, held } }
+
+test "a thread gets thinner when it is drawn out" {
+    assert thickness(hanging(130.0), 5) < thickness(hanging(60.0), 5)
+}
+
+test "a short thread holds, and its end stays in the hand" {
+    let nodes = hanging(80.0)
+    let left = COUNT
+    for _ in 0..240 { left = stretch(mut nodes, left, pulled_to(80.0, true), 0.004) }
+    assert left == COUNT
+    assert std.f32.abs(nodes[(COUNT - 1) * NODE + 1] - 80.0) < 0.01
+}
+
+test "drawn out too far it tears, and what was below falls as drops" {
+    let nodes = hanging(80.0)
+    let left = COUNT
+    for step in 0..400 {
+        if left == COUNT { left = stretch(mut nodes, COUNT, pulled_to(80.0 + step.to_f32() * 1.5, true), 0.004) }
+    }
+    assert left < COUNT && left >= 2
+    let drops: Vec<f32> = [0.0 for _ in 0..40]
+    torn(nodes, left - 1, COUNT, mut drops)
+    assert drops[4] >= 2.6
+}
+
+test "a jerk doesn't tear a short one" {
+    let nodes = hanging(6.0)
+    let left = COUNT
+    for _ in 0..60 { left = stretch(mut nodes, left, pulled_to(120.0, true), 0.004) }
+    assert left == COUNT
+}
+
+test "let go, it jumps back to the edge" {
+    let nodes = hanging(120.0)
+    let left = COUNT
+    for _ in 0..500 { left = stretch(mut nodes, left, pulled_to(0.0, false), 0.004) }
+    assert left == COUNT
+    let end = nodes[(COUNT - 1) * NODE + 1]
+    assert end > 0.0 && end < 40.0
+}
+
+test "blood is neither made nor lost before it tears" {
+    let nodes = hanging(100.0)
+    for _ in 0..100 { stretch(mut nodes, COUNT, pulled_to(110.0, true), 0.004) }
+    let all: f32 = 0.0
+    for i in 0..COUNT { all += nodes[i * NODE + 4] }
+    assert std.f32.abs(all - 420.0) < 0.1
+}
+
+test "it is drawn from the edge to its end, without a gap" {
+    let nodes = hanging(65.0)
+    let out: Vec<f32> = [0.0 for _ in 0..COUNT * STROKE]
+    assert thread_drawn(nodes, COUNT, 4.0, mut out) == COUNT
+    for i in 1..COUNT - 1 { assert out[i * STROKE + 1] == out[(i - 1) * STROKE + 4] }
+}

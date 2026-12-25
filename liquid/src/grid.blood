@@ -1,0 +1,101 @@
+/// The liquid as a grid sees it: how fast it flows between cells, and what keeps it from being squeezed.
+///
+/// A cell is one unit wide. `u` is the speed through a cell's left side and `v` through its upper one,
+/// so `y` grows downwards, as on a screen. Cells stand in rows of `wide`.
+namespace liquid
+
+/// Where a point stands between four neighbours: the first of them, and how far it is from it.
+@derive(Copy)
+priv struct Spot { at: u64, right: f32, down: f32 }
+
+@inline(always)
+priv fn splat(x: f32) -> simd<f32, 4> { std.simd.f32x4.splat(x) }
+
+/// The largest places whose four neighbours are all inside the grid, for two points at once.
+priv fn edge_of(wide: u64, high: u64) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([wide.to_f32() - 1.01, high.to_f32() - 1.01, wide.to_f32() - 1.01, high.to_f32() - 1.01])
+}
+
+/// Two points at once: where a drop reads the speed to the right, and where it reads the one downwards.
+/// `x` and `y` are in cells and are held inside the grid.
+@inline(always)
+priv fn spots(x: f32, y: f32, edge: simd<f32, 4>, wide: f32) -> (Spot, Spot) {
+    let raw = std.simd.f32x4.from_array([x, y - 0.5, x - 0.5, y])
+    let held = std.simd.f32x4.min(std.simd.f32x4.max(raw, splat(0.0)), edge)
+    let whole = std.simd.i32x4.to_f32(std.simd.f32x4.to_i32(held))
+    let rest = held - whole
+    // A grid has far fewer cells than the whole numbers an f32 holds exactly.
+    let first = (std.simd.f32x4.lane(whole, 1) * wide + std.simd.f32x4.lane(whole, 0)).to_u32().to_u64()
+    let second = (std.simd.f32x4.lane(whole, 3) * wide + std.simd.f32x4.lane(whole, 2)).to_u32().to_u64()
+    (Spot { at: first, right: std.simd.f32x4.lane(rest, 0), down: std.simd.f32x4.lane(rest, 1) },
+        Spot { at: second, right: std.simd.f32x4.lane(rest, 2), down: std.simd.f32x4.lane(rest, 3) })
+}
+
+/// The value between the four neighbours of a spot.
+@inline(always)
+priv fn between(field: [f32], s: Spot, wide: u64) -> f32 {
+    let above = field[s.at] + (field[s.at + 1] - field[s.at]) * s.right
+    let below = field[s.at + wide] + (field[s.at + wide + 1] - field[s.at + wide]) * s.right
+    above + (below - above) * s.down
+}
+
+/// Hands a drop's speed to the four neighbours, each by how near it is.
+@inline(always)
+priv fn share(mut pairs: [f32], s: Spot, wide: u64, speed: f32) {
+    let left = 1.0 - s.right
+    let row = std.simd.f32x4.from_array([left * speed, left, s.right * speed, s.right])
+    let above = s.at * 2
+    let below = (s.at + wide) * 2
+    let lower = row * splat(s.down)
+    std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(pairs, above) + row - lower, mut pairs, above)
+    std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(pairs, below) + lower, mut pairs, below)
+}
+
+/// Changes the speeds until as much flows into every wet cell as out of it. `open` is 0 for a wall and 1
+/// elsewhere, `full` the number of drops in a cell, `usual` how many a resting cell holds: where they
+/// crowd, more has to flow out, `apart` times the crowding. Cells without drops are air and take whatever comes.
+pub fn settle(mut u: [f32], mut v: [f32], open: [f32], full: [f32], wide: u64, usual: f32, apart: f32, rounds: u32) {
+    let high = open.len() / wide
+    if high < 3 || wide < 3 { return }
+    for _ in 0..rounds {
+        for row in 1..high - 1 {
+            let start = row * wide
+            for at in start + 1..start + wide - 1 {
+                if full[at] == 0.0 || open[at] == 0.0 { continue }
+                let left = open[at - 1]
+                let right = open[at + 1]
+                let above = open[at - wide]
+                let below = open[at + wide]
+                let ways = left + right + above + below
+                if ways == 0.0 { continue }
+                let excess = u[at + 1] - u[at] + v[at + wide] - v[at]
+                let crowd = std.f32.max(0.0, std.f32.min(full[at] / usual - 1.0, 2.0))
+                // More than one: every round then does the work of several.
+                let push = (excess - crowd * apart) / ways * -1.9
+                u[at] -= left * push
+                u[at + 1] += right * push
+                v[at] -= above * push
+                v[at + wide] += below * push
+            }
+        }
+    }
+}
+
+/// Lets the stirred air carry itself along and calm down. `keep` is what is left of its speed.
+pub fn carry(mut u: [f32], mut v: [f32], mut old_u: [f32], mut old_v: [f32], wide: u64, dt: f32, keep: f32) {
+    let high = u.len() / wide
+    let edge = edge_of(wide, high)
+    for i in 0..u.len() { old_u[i] = u[i] }
+    for i in 0..v.len() { old_v[i] = v[i] }
+    for row in 1..high - 1 {
+        for column in 1..wide - 1 {
+            let at = row * wide + column
+            let x = column.to_f32()
+            let y = row.to_f32()
+            let across = (old_v[at] + old_v[at - 1] + old_v[at + wide] + old_v[at + wide - 1]) * 0.25
+            u[at] = between(old_u, spots(x - old_u[at] * dt, y + 0.5 - across * dt, edge, wide.to_f32()).0, wide) * keep
+            let along = (old_u[at] + old_u[at + 1] + old_u[at - wide] + old_u[at - wide + 1]) * 0.25
+            v[at] = between(old_v, spots(x + 0.5 - along * dt, y - old_v[at] * dt, edge, wide.to_f32()).1, wide) * keep
+        }
+    }
+}

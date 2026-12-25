@@ -1,0 +1,43 @@
+namespace bloodgit
+
+/// The day written `YYYY-MM-DD`, and back.
+priv fn iso_day(day: i64) -> str { std.time.format_date(date_of(day)) }
+priv fn parse_day(text: str) -> i64 fails { std.Malformed } { std.time.days_from_civil(std.time.parse_date(text)?) }
+
+test "a moment falls on its UTC day" {
+    assert day_of(0) == .Some(0)
+    assert day_of(86399) == .Some(0)
+    assert day_of(1797724800) == .Some(20807)
+    assert day_of(-1) == .None
+    assert day_of(std.i64.MAX) == .None
+}
+
+test "GitHub's day ends at midnight in California" {
+    // anomalyco/blood was created at 2026-12-12 01:26:58 UTC and has its first stars on 11 December.
+    assert iso_day(github_day(1797038818) ?? 0) == "2026-12-11"
+    assert iso_day(github_day(1797038818 + 7 * 3600) ?? 0) == "2026-12-12"
+    assert github_day(3600) == .None
+}
+
+test "days are written for people" {
+    assert parse_day("2026-12-20")? == 20807
+    assert long_day(20807) == "20 Dec 2026"
+    assert long_day(0) == "1 Jan 1970"
+    // Days out of range are held to the last one known.
+    assert long_day(LAST_DAY + 5) == "31 Dec 2099"
+}
+
+test "months step over year ends" {
+    let day = parse_day("2025-11-17")?
+    assert iso_day(month_start(day, 0)) == "2025-11-01"
+    assert iso_day(month_start(day, 2)) == "2026-01-01"
+    assert iso_day(month_start(day, -11)) == "2024-12-01"
+}
+
+test "every day survives a round trip" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..500 {
+        let day = rng.range_i64(0, LAST_DAY)
+        assert parse_day(iso_day(day))? == day
+    }
+}

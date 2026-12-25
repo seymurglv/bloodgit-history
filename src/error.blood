@@ -1,0 +1,77 @@
+/// Everything that can go wrong with a request, and what a visitor is told about it.
+namespace bloodgit
+
+@derive(Eq, Show)
+pub enum Error {
+    BadName,
+    /// A query value this site doesn't take.
+    BadQuery { reason: str },
+    NotFound,
+    /// GitHub takes no more requests until this moment in Unix seconds, or 0 when it didn't say.
+    Refused { until: i64 },
+    /// GitHub knows the token no more: it has expired, or was taken back.
+    BadToken,
+    Upstream { status: i64 },
+    /// curl could not start or got no answer.
+    Transport { detail: str },
+    /// GitHub's answer doesn't have the documented shape.
+    BadData { reason: str },
+    /// This copy has no network and doesn't hold the repository.
+    Offline,
+    /// The history is being read from GitHub right now: `done` of `pages` pages are in.
+    Pending { done: u64, pages: u64 },
+    /// Too many other histories are waiting to be read.
+    Busy,
+}
+
+pub fn Error.status(e: Error) -> u16 {
+    match e {
+        .BadName | .BadQuery { .. } => 400,
+        .NotFound | .Offline => 404,
+        .Refused { .. } | .Busy => 503,
+        .BadToken | .Upstream { .. } | .Transport { .. } | .BadData { .. } => 502,
+        .Pending { .. } => 202,
+    }
+}
+
+/// The word the interface switches on.
+pub fn Error.code(e: Error) -> str {
+    match e {
+        .BadName => "bad_name",
+        .BadQuery { .. } => "bad_query",
+        .NotFound => "not_found",
+        .Offline => "not_here",
+        .Refused { .. } => "rate_limited",
+        .BadToken => "bad_token",
+        .Busy => "busy",
+        .Upstream { .. } | .Transport { .. } | .BadData { .. } => "upstream",
+        .Pending { .. } => "pending",
+    }
+}
+
+/// What a visitor may read: never curl's own words or a server path.
+pub fn Error.public_text(e: Error) -> str {
+    match e {
+        .BadName => "That is not a repository name. Write it as owner/name.",
+        .BadQuery { reason } => reason.clone(),
+        .NotFound => "GitHub has no public repository with this name.",
+        .Offline => "This copy runs without GitHub and does not hold this repository.",
+        .Refused { until } if until > 0 => "GitHub takes no more requests until ${clock_of(until + 59)} UTC.",
+        .Refused { .. } => "GitHub refused the request. Try again later.",
+        .BadToken => "GitHub does not accept the token.",
+        .Busy => "Too many histories are being read right now. Try again in a minute.",
+        .Upstream { .. } | .Transport { .. } | .BadData { .. } => "GitHub did not give a usable answer. Try again in a minute.",
+        .Pending { done, pages } if pages > 0 => "Reading the history from GitHub: $done of $pages pages.",
+        .Pending { .. } => "Waiting to read the history from GitHub.",
+    }
+}
+
+/// The same for whoever runs the server, with what happened.
+pub fn Error.full_text(e: Error) -> str {
+    match e {
+        .Upstream { status } => "GitHub answered with status $status.",
+        .Transport { detail } => "No answer from GitHub: $detail",
+        .BadData { reason } => "GitHub's answer can't be used: $reason",
+        _ => e.public_text(),
+    }
+}

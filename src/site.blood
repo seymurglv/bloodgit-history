@@ -1,0 +1,278 @@
+/// The addresses of the site.
+namespace bloodgit
+
+/// What the server reads from its own files once, when it starts.
+pub struct Assets {
+    /// The folder with the interface.
+    web: str,
+    template: Template,
+    /// The fonts of the picture for link previews.
+    fonts: Fonts,
+    /// The site's own address, for links that leave the page.
+    origin: str,
+}
+
+/// The repository the front page opens with.
+priv const FEATURED: str = "oven-sh/bun"
+
+/// How long a browser or a proxy may keep an answer that changes only when GitHub is read again.
+priv const KEEP: str = "public, max-age=300"
+priv const KEEP_CARD: str = "public, max-age=3600"
+priv const DONT_KEEP: str = "no-store"
+/// `wasm-unsafe-eval` lets a script start WebAssembly, and allows nothing else.
+priv const POLICY: str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/// The routes, by the number they are registered with. The first seven are pages, and [[respond]] tells them
+/// by that.
+priv const HOME: u32 = 1
+priv const TOP: u32 = 2
+priv const RANDOM: u32 = 3
+priv const COMPARE: u32 = 4
+priv const RACE: u32 = 5
+priv const REPO: u32 = 6
+priv const MAP: u32 = 7
+priv const CARD: u32 = 8
+priv const CHART: u32 = 9
+priv const API_REPO: u32 = 10
+priv const API_COMPARE: u32 = 11
+priv const API_TOP: u32 = 12
+priv const API_RANDOM: u32 = 13
+priv const API_FIND: u32 = 14
+priv const POSTER: u32 = 16
+priv const POSTERS: u32 = 17
+priv const API_ERAS: u32 = 18
+priv const API_PLACE: u32 = 19
+priv const API_LANGUAGES: u32 = 20
+priv const API_FIELD: u32 = 21
+priv const FILE: u32 = 22
+
+priv fn svg(status: u16, move text: str, keep: str) -> http.Response {
+    http.Response.text(status, move text).with_content_type("image/svg+xml; charset=utf-8").with_header("Cache-Control", keep)
+}
+
+priv fn json(status: u16, move text: str, keep: str) -> http.Response {
+    http.Response.text(status, move text).with_content_type("application/json; charset=utf-8").with_header("Cache-Control", keep)
+}
+
+/// The headers every answer gets.
+priv fn guarded(move r: http.Response) -> http.Response {
+    r.with_header("X-Content-Type-Options", "nosniff").with_header("Referrer-Policy", "no-referrer").with_header("Content-Security-Policy", POLICY)
+}
+
+/// Something the site can't answer, and the repository it is about.
+@derive(Show)
+priv struct Trouble { error: Error, repo: str = "" }
+
+priv fn asked_repo(req: http.Request) -> Repo fails { Error } {
+    Repo.from_parts(req.param(0) ?? "", req.param(1) ?? "")?
+}
+
+/// Where each of `repos` stands on the shelf. All that are missing are sent for before the first of
+/// them is reported.
+priv fn places(mut lib: Library, repos: [Repo], now: i64) -> Vec<u64> needs { Courier } fails { Trouble } {
+    let found: Vec<u64> = []
+    let trouble: Option<Trouble> = .None
+    for repo in repos {
+        try { found.push(lib.get(repo, now)?) } catch {
+            error => if trouble is .None { trouble = .Some(Trouble { error, repo: repo.to_str() }) },
+        }
+    }
+    if trouble is .Some(t) { fail t.clone() }
+    found
+}
+
+/// The numbers and the drawing behind the addresses that don't answer with a page.
+priv fn data(mut lib: Library, assets: Assets, req: http.Request, now: i64) -> http.Response
+    needs { Courier, std.sys.Clock, std.sys.Random } fails { Trouble, Error } {
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    match req.route_id() {
+        API_REPO => {
+            let picked = places(mut lib, [asked_repo(req)?], now)?
+            json(200, repo_json(lib.shelf.entries()[picked[0]]), KEEP)
+        }
+        API_PLACE => {
+            let picked = places(mut lib, [asked_repo(req)?], now)?
+            json(200, place_json(lib.shelf.entries(), picked[0]), KEEP)
+        }
+        API_COMPARE => {
+            let picked = places(mut lib, repos_of(query)?, now)?
+            json(200, compare_json(lib.shelf.entries(), picked), KEEP)
+        }
+        API_TOP => json(200, top_json(lib.shelf.entries(), order_of(query)?, language_of(query, lib.shelf.entries())?), KEEP),
+        API_FIELD => json(200, field_json(lib.shelf.entries()), KEEP),
+        API_LANGUAGES => json(200, languages_json(lib.shelf.entries()), KEEP),
+        API_ERAS => json(200, eras_json(lib.shelf.entries(), most_of(query)?), KEEP),
+        API_RANDOM => json(200, random_json(pick(lib.shelf, dice())), DONT_KEEP),
+        API_FIND => json(200, search_json(lib.shelf.entries(), typed_of(query)), KEEP),
+        POSTER | POSTERS => {
+            let repos: Vec<Repo> = if req.route_id() == POSTER { [asked_repo(req)?] } else { repos_of(query)? }
+            let picked = places(mut lib, repos, now)?
+            let started = std.sys.Clock.now()
+            let kept: Option<Vec<u8>> = if picked.len() == 1 { lib.drawing(picked[0], "poster") } else { .None }
+            let drawing = if kept is .Some(file) { file.clone() } else {
+                let entries = lib.shelf.entries()
+                poster([entries[at].clone() for at in picked], assets.fonts)
+            }
+            if picked.len() == 1 && kept is .None { lib.keep_drawing(picked[0], "poster", drawing) }
+            timed(http.Response.bytes(200, move drawing).with_content_type("image/png").with_header("Cache-Control", KEEP_CARD), started)
+        }
+        _ => {
+            let started = std.sys.Clock.now()
+            let look = look_of(query)?
+            let picked = places(mut lib, repos_of(query)?, now)?
+            let entries = lib.shelf.entries()
+            let drawing = chart([entries[at].history.clone() for at in picked], entries[picked[0]].insight.jumps, look)
+            timed(svg(200, move drawing, KEEP), started)
+        }
+    }
+}
+
+/// Says how long the server worked on a drawing, by its own clock. The page prints this number.
+priv fn timed(move r: http.Response, started: u64) -> http.Response needs { std.sys.Clock } {
+    let micros = (std.sys.Clock.now() - started) / 1000
+    r.with_header("Server-Timing", "draw;dur=${micros / 1000}.${micros % 1000 / 100}${micros % 100 / 10}${micros % 10}")
+}
+
+/// A random number from the system.
+priv fn dice() -> u64 needs { std.sys.Random } {
+    let n: u64 = 0
+    for b in std.sys.Random.bytes(7) ?? [] { n = n * 256 + b.to_u64() }
+    n
+}
+
+/// The picture for a README. It has to be a picture whatever happens, so troubles are drawn too.
+priv fn picture(mut lib: Library, assets: Assets, req: http.Request, now: i64) -> http.Response needs { Courier, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let theme = theme_of(query, ["dark", "light"]) ?? .Dark
+    try {
+        let at = lib.get(asked_repo(req)?, now)?
+        let kind = if theme == .Light { "light card" } else { "dark card" }
+        let kept = lib.drawing(at, kind)
+        let drawing = if kept is .Some(file) { file.clone() } else { std.bytes.of_str(card(lib.shelf.entries()[at], theme, assets.fonts.title)) }
+        if kept is .None { lib.keep_drawing(at, kind, drawing) }
+        timed(http.Response.bytes(200, move drawing).with_content_type("image/svg+xml; charset=utf-8").with_header("Cache-Control", KEEP_CARD), started)
+    } catch {
+        e => {
+            // A card that is still being read is a success for now: proxies drop pictures with an error status.
+            let status: u16 = if e is .Pending { .. } { 200 } else { e.status() }
+            svg(status, message_card("${req.param(0) ?? ""}/${req.param(1) ?? ""}", e.public_text(), theme, assets.fonts.title), DONT_KEEP)
+        }
+    }
+}
+
+/// The address without the slash at its end, for one that leads nowhere because of it: `/a/b/`. Only
+/// for the plain signs of a name, since a browser takes `//` or `/\` for the way to another site.
+priv fn without_slash(path: str) -> Option<str> {
+    if path.len() < 2 || !path.ends_with("/") || path.contains("//") || !made_of(path, ['/', '.', '-', '_']) { return .None }
+    .Some(path[0..path.len() - 1].clone())
+}
+
+/// The names of `repos=...` for a title and an address, if they are names.
+priv fn compared(page: Page, req: http.Request, title: str, path: str) -> Page {
+    let repos = repos_of(http.Form.parse(std.text.from_utf8_lossy(req.query()))) ?? []
+    if repos.len() == 0 { return Page { title: "$title · BloodGit History", path: path.clone(), ..page.clone() } }
+    let names = [r.to_str() for r in repos]
+    let list = std.text.join(names, ",")
+    Page {
+        title: "$title: ${std.text.join(short_names(repos), ", ")} · BloodGit History",
+        description: "The stars of ${std.text.join(names, ", ")}, day by day, and who overtook whom.",
+        path: "$path?repos=$list",
+        image: "/-/poster.png?repos=$list",
+        ..page.clone()
+    }
+}
+
+/// The page for an address, with what its first view needs already inside. `matched` is what the
+/// router made of the address; the interface has its own words for one that leads nowhere.
+priv fn page(mut lib: Library, assets: Assets, req: http.Request, matched: u16, now: i64) -> http.Response needs { Courier } {
+    let status = matched
+    let page = Page {
+        title: "BloodGit History: the star history of any GitHub repository",
+        description: "The days that made a repository, the releases beside them, and who overtook whom. Compare any repositories on GitHub.",
+        path: "/",
+        image: "/$FEATURED.png",
+    }
+    match req.route_id() {
+        HOME => if try { lib.get(Repo.parse(FEATURED)?, now)? } is .Ok(at) {
+            // Its link is about the site, not about the example on the chart.
+            let about = page.description.clone()
+            page.show(lib.shelf.entries()[at], FEATURED)
+            page.description = about
+        },
+        TOP => { page.title = "Top repositories · BloodGit History"; page.path = "/top" }
+        RANDOM => { page.title = "Random repository · BloodGit History"; page.path = "/random" }
+        MAP => {
+            page.title = "Map · BloodGit History"
+            page.description = "Every tracked repository on one map: how many stars it has, and how many it got in a year. Drag through time."
+            page.path = "/map"
+        }
+        COMPARE => page = compared(page, req, "Compare", "/compare"),
+        RACE => page = compared(page, req, "Race", "/race"),
+        REPO => status = try {
+            let repo = asked_repo(req)?
+            page.title = "${repo.to_str()} star history · BloodGit History"
+            page.path = "/${repo.to_str()}"
+            page.image = "/${repo.to_str()}.png"
+            let at = lib.get(repo, now)?
+            page.show(lib.shelf.entries()[at], repo.to_str())
+            200
+        } catch {
+            // The page of a repository that is being read is there already; its numbers follow.
+            e => if e.status() == 202 { 200 } else { e.status() },
+        },
+        _ => page.title = "Nothing here · BloodGit History",
+    }
+    if req.route_id() == HOME || req.route_id() == TOP { page.boot.push(("top?by=stars", top_json(lib.shelf.entries(), .Stars))) }
+    http.Response.text(status, assets.template.fill(assets.origin, page)).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-cache")
+}
+
+/// Puts a repository's numbers and its chart into the page. `name` is what the visitor called it.
+priv fn Page.show(mut page: Page, e: Entry, name: str) {
+    let half = if e.insight.half_days == 0 { "" } else { " Half of them came in ${plural(e.insight.half_days, "day")}." }
+    page.description = "${plural(e.history.total(), "star")} in ${plural(e.history.len(), "day")}.$half ${e.description}"
+    page.chart = chart([e.history.clone()], e.insight.jumps, Look { area: true })
+    page.boot.push(("repo/$name", repo_json(e)))
+}
+
+priv fn web_file(assets: Assets, req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let name = req.param(0) ?? ""
+    let keep = if name.ends_with(".woff2") { "public, max-age=604800" } else { "no-cache" }
+    http.serve_file(std.path.OsPath.from_str(assets.web), name, req, http.FileOptions { cache_control: .Some(keep) })
+}
+
+/// Everything but files, answered from the shelf. The caller holds the library.
+priv fn respond(mut lib: Library, assets: Assets, req: http.Request) -> http.Response needs { Courier, std.sys.Clock, std.sys.Random } {
+    let now = unix_now()
+    if http.unmatched_response(req) is .Some(refusal) {
+        if refusal.status == 404 && without_slash(std.text.from_utf8_lossy(req.path())) is .Some(path) {
+            let query = std.text.from_utf8_lossy(req.query())
+            return http.Response.empty(308).with_header("Location", if query == "" { path } else { "$path?$query" })
+        }
+        // Under `/-/` programs ask, and they need no page.
+        return if refusal.status == 405 || req.path().starts_with("/-/") { refusal } else { page(mut lib, assets, req, refusal.status, now) }
+    }
+    let route = req.route_id()
+    if route < CARD { return page(mut lib, assets, req, 200, now) }
+    if route == CARD { return picture(mut lib, assets, req, now) }
+    try { data(mut lib, assets, req, now)? } catch {
+        Trouble { error, repo } => json(error.status(), error_json(error, repo), DONT_KEEP),
+        error => json(error.status(), error_json(error, ""), DONT_KEEP),
+    }
+}
+
+pub layer Site(library: std.sync.Shared<std.sync.Mutex<Library>>, assets: Assets): http.App
+    needs { Courier, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for (path, id) in [
+            ("/", HOME), ("/top", TOP), ("/random", RANDOM), ("/compare", COMPARE), ("/race", RACE), ("/map", MAP),
+            ("/{owner}/{name}", REPO), ("/{owner}/{name}.svg", CARD), ("/{owner}/{name}.png", POSTER), ("/-/chart.svg", CHART), ("/-/poster.png", POSTERS),
+            ("/-/api/repo/{owner}/{name}", API_REPO), ("/-/api/place/{owner}/{name}", API_PLACE), ("/-/api/compare", API_COMPARE), ("/-/api/top", API_TOP), ("/-/api/eras", API_ERAS), ("/-/api/field", API_FIELD), ("/-/api/languages", API_LANGUAGES),
+            ("/-/api/random", API_RANDOM), ("/-/api/find", API_FIND), ("/-/web/*file", FILE),
+        ] { b.add(.Get, path, id)? }
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        guarded(if req.route_id() == FILE { web_file(assets, req) } else { library.with_mutex({ mut lib => respond(mut lib, assets, req) }) })
+    }
+}

@@ -1,0 +1,142 @@
+/// What the page calls. It owns all memory and passes it in; nothing is kept between calls.
+namespace liquid
+
+/// One step of the spilled liquid between two walls. Several can stand side by side in one grid.
+@export("liquid_fall")
+pub fn exported_fall(mut x: [f32], mut y: [f32], mut u: [f32], mut v: [f32], dt: f32, weight: f32, hx: f32, hy: f32, hu: f32, hv: f32, reach: f32, left: f32, top: f32, right: f32, bottom: f32) {
+    if left > right || top > bottom { return }
+    fall(mut x, mut y, mut u, mut v, dt, weight, Hand { x: hx, y: hy, u: hu, v: hv, reach }, Room { left, top, right, bottom })
+}
+
+/// Makes the drops flow around each other: to the grid, settled there, and back.
+@export("liquid_flow")
+pub fn exported_flow(x: [f32], y: [f32], mut u: [f32], mut v: [f32], mut gu: [f32], mut gv: [f32], mut old_u: [f32], mut old_v: [f32], mut pair_u: [f32], mut pair_v: [f32], mut full: [f32], open: [f32], wide: u32, usual: f32, apart: f32, rounds: u32, lively: f32) {
+    if wide < 3 { return }
+    let w = wide.to_u64()
+    pour(x, y, u, v, mut gu, mut gv, mut pair_u, mut pair_v, mut full, w)
+    for i in 0..gu.len() {
+        old_u[i] = gu[i]
+        old_v[i] = gv[i]
+        // Nothing flows through a wall.
+        if open[i] == 0.0 || i % w == 0 || open[i - 1] == 0.0 { gu[i] = 0.0 }
+        if open[i] == 0.0 || i < w || open[i - w] == 0.0 { gv[i] = 0.0 }
+    }
+    settle(mut gu, mut gv, open, full, w, usual, apart, rounds)
+    for i in 0..gu.len() {
+        old_u[i] = gu[i] - old_u[i] * lively
+        old_v[i] = gv[i] - old_v[i] * lively
+    }
+    follow(x, y, mut u, mut v, old_u, old_v, w, lively)
+}
+
+/// The air over a resting chart, stirred by the pointer.
+@export("liquid_stir")
+pub fn exported_stir(mut gu: [f32], mut gv: [f32], mut old_u: [f32], mut old_v: [f32], open: [f32], full: [f32], wide: u32, dt: f32, keep: f32, rounds: u32) {
+    if wide < 3 { return }
+    carry(mut gu, mut gv, mut old_u, mut old_v, wide.to_u64(), dt, keep)
+    settle(mut gu, mut gv, open, full, wide.to_u64(), 1.0, 0.0, rounds)
+}
+
+@export("liquid_drift")
+pub fn exported_drift(mut x: [f32], mut y: [f32], home_x: [f32], home_y: [f32], gu: [f32], gv: [f32], wide: u32, dt: f32, back: f32) -> f32 {
+    if wide < 3 { return 0.0 }
+    drift(mut x, mut y, home_x, home_y, gu, gv, wide.to_u64(), dt, back)
+}
+
+@export("liquid_places")
+pub fn exported_places(mut home_x: [f32], mut home_y: [f32], days: [f32], chance: [f32], heights: [f32], each: f32, view: [f32]) {
+    if view.len() < 13 || heights.len() == 0 { return }
+    places(mut home_x, mut home_y, days, chance, heights, each, View {
+        from: view[0], to: view[1], left: view[2], right: view[3], top: view[4], bottom: view[5], low: view[6], high: view[7],
+        log: view[8], floor: view[9], daily: view[10], end: view[11], cell: view[12],
+    })
+}
+
+/// One step of the ink: it runs from the line, sinks, and goes where the water goes. What it was is in `ink`,
+/// what it becomes in `next`.
+/// `set` holds the numbers of `Ink` and `bleed`: fine, dt, weight, swirl, keep of the ink, keep of the water, time, flow, fall.
+@export("liquid_ink")
+pub fn exported_ink(mut ink: [f32], mut next: [f32], mut u: [f32], mut v: [f32], mut old_u: [f32], mut old_v: [f32], open: [f32], full: [f32], line: [f32], strength: [f32], wide: u32, rounds: u32, set: [f32]) {
+    if set.len() < 9 { return }
+    let fine = set[0].to_u32().to_u64()
+    let w = wide.to_u64()
+    if w < 3 || fine == 0 || u.len() < w * 3 || u.len() % w != 0 { return }
+    let count = u.len() * fine * fine
+    if ink.len() != count || next.len() != count || line.len() < w * fine || strength.len() < w * fine { return }
+    let k = Ink { wide: w, fine, dt: set[1], weight: set[2], swirl: set[3], keep: set[4], calm: set[5], fall: set[8] }
+    pass(mut ink, mut next, mut u, mut v, mut old_u, mut old_v, open, full, line, strength, k, rounds, set[6], set[7])
+}
+
+/// A drop falls into the water.
+@export("liquid_plunge")
+pub fn exported_plunge(mut ink: [f32], mut u: [f32], mut v: [f32], wide: u32, fine: u32, x: f32, y: f32, size: f32, amount: f32, speed: f32) {
+    let w = wide.to_u64()
+    let f = fine.to_u64()
+    if w == 0 || f == 0 || ink.len() != u.len() * f * f || v.len() != u.len() { return }
+    plunge(mut ink, mut u, mut v, Ink { wide: w, fine: f, dt: 0.0, weight: 0.0, fall: 0.0, swirl: 0.0, keep: 1.0, calm: 1.0 }, x, y, size, amount, speed)
+}
+
+/// One step of the blood on the blocks, and what it looks like then. `set` holds dt, the pointer (x, y, and its
+/// speed, 2), whether it is there, the floor, and
+/// which block lies above the others; how lively everything still is comes back in its last number.
+/// Answers how many strokes are in `out`.
+@export("liquid_drip")
+pub fn exported_drip(blocks: [f32], mut film: [f32], mut sway: [f32], mut rate: [f32], mut drips: [f32], mut drops: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 || sway.len() != film.len() || rate.len() != film.len() { return 0 }
+    let touch = Touch { x: set[1], y: set[2], u: set[3], v: set[4], on: set[5] > 0.0, floor: set[6] }
+    let dt = set[0]
+    let above = std.f32.max(0.0, set[7]).to_u32().to_u64()
+    let trembling = lie(blocks, mut film, mut sway, mut rate, touch, dt)
+    let running = hang(blocks, mut film, mut drips, mut drops, touch, dt)
+    let flying = fly(blocks, mut film, mut rate, mut drops, touch, dt)
+    set[7] = flying * 20.0 + std.f32.max(trembling * 4.0, running)
+    strokes(blocks, above, film, sway, drips, drops, mut out).to_u32()
+}
+
+/// One step of a curtain, and what it looks like then. `set` begins as for `liquid_drip`: dt, the pointer, its speed,
+/// whether it is there, and in the last number which strand it holds, from 1; how lively the strands still are comes back there.
+@export("liquid_curtain")
+pub fn exported_curtain(mut strands: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 { return 0 }
+    let held = std.f32.max(0.0, set[7]).to_u32().to_u64()
+    set[7] = swing(mut strands, Touch { x: set[1], y: set[2], u: set[3], v: set[4], on: set[5] > 0.0, floor: 0.0 }, set[0], held)
+    strands_drawn(strands, mut out).to_u32()
+}
+
+/// The same for beads.
+@export("liquid_beads")
+pub fn exported_beads(mut beads: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 { return 0 }
+    set[7] = lie_about(mut beads, Touch { x: set[1], y: set[2], u: set[3], v: set[4], on: set[5] > 0.0, floor: 0.0 }, set[0])
+    beads_drawn(beads, mut out).to_u32()
+}
+
+/// One step of a thread that is being pulled. `set` holds dt, where it leaves the edge (2), the hand (2), whether
+/// the hand holds it, and how many nodes it has; how many are left comes back in the same place, and how lively
+/// they are in the last number. Answers how many strokes are in `out`.
+@export("liquid_thread")
+pub fn exported_thread(mut nodes: [f32], mut drops: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 { return 0 }
+    let count = std.f32.max(0.0, set[6]).to_u32().to_u64()
+    if count < 2 || count * NODE > nodes.len() { return 0 }
+    let ends = Ends { x: set[1], y: set[2], hand_x: set[3], hand_y: set[4], held: set[5] > 0.0 }
+    let left = stretch(mut nodes, count, ends, set[0])
+    if left < count { torn(nodes, left - 1, count, mut drops) }
+    set[6] = left.to_f32()
+    let end = (left - 1) * NODE
+    set[7] = std.f32.abs(nodes[end + 2]) + std.f32.abs(nodes[end + 3])
+    thread_drawn(nodes, left, if ends.held { 4.2 } else { 1.5 }, mut out).to_u32()
+}
+
+/// One step of the puddles below the blocks. `set` holds dt, the pointer (x, y, and its speed, 2), whether it is
+/// there, the ground (x, y, the width of a piece, how high blood may stand), and how hard the ground shakes; how
+/// lively they are comes back in the last number. Answers how many strokes are in `out`.
+@export("liquid_puddle")
+pub fn exported_puddle(mut deep: [f32], mut wave: [f32], mut rate: [f32], mut drops: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 12 || set[8] <= 0.0 || set[0] <= 0.0 || rate.len() != deep.len() || wave.len() != deep.len() { return 0 }
+    let touch = Touch { x: set[1], y: set[2], u: set[3], v: set[4], on: set[5] > 0.0, floor: 0.0 }
+    let ground = Ground { x: set[6], y: set[7], step: set[8], most: set[9] }
+    if set[10] > 0.0 { quake(deep, mut rate, set[10]) }
+    set[11] = puddle(mut deep, mut wave, mut rate, mut drops, touch, ground, set[0])
+    puddles_drawn(deep, wave, ground, mut out).to_u32()
+}

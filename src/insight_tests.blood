@@ -1,0 +1,153 @@
+namespace bloodgit
+
+/// `days` quiet days of `usual` stars each.
+priv fn quiet(days: u64, usual: u64) -> Vec<u64> { [usual for _ in 0..days] }
+
+test "the best day is the earliest of equals" {
+    let h = History.from_daily(100, [1, 9, 2, 9])?
+    assert h.best(100, 103) == (101, 9)
+    assert h.best(102, 500) == (103, 9)
+    assert Insight.of(h, [], "app").best_stars == 9
+}
+
+test "half of the stars are counted from the best days" {
+    assert Insight.of(History.from_daily(0, [1, 1, 10, 1, 1])?, [], "app").half_days == 1
+    assert Insight.of(History.from_daily(0, [5, 5, 5, 5])?, [], "app").half_days == 2
+    assert Insight.of(History.from_daily(0, [5, 5, 5])?, [], "app").half_days == 2
+    assert Insight.of(History.from_daily(0, [1])?, [], "app").half_days == 0
+    assert Insight.of(History.from_daily(0, [0])?, [], "app").half_days == 0
+}
+
+test "days far above the usual make a jump, with the release beside it" {
+    let daily = quiet(200, 100)
+    daily[120] = 5000
+    daily[121] = 3000
+    daily[124] = 900
+    daily[150] = 399
+    let release = Release { tag: "v2.0.0", day: 1119, pre: false }
+    let found = Insight.of(History.from_daily(1000, daily)?, [release.clone()], "app")
+    assert found.jumps.len() == 1
+    let j = found.jumps[0]
+    assert (j.from, j.to, j.stars) == (1120, 1124, 5000 + 3000 + 100 + 100 + 900)
+    assert j.release == .Some(release)
+    // A release after the peak can't have brought it.
+    let late = Insight.of(History.from_daily(1000, daily)?, [Release { tag: "v3.0.0", day: 1121, pre: false }], "app")
+    assert late.jumps[0].release == .None
+}
+
+test "four quiet days don't end a jump, five do; the biggest comes first" {
+    let daily = quiet(200, 100)
+    daily[120] = 500
+    daily[125] = 700
+    let one = Insight.of(History.from_daily(1000, daily)?, [], "app").jumps
+    assert [(j.from, j.to) for j in one] == [(1120i64, 1125i64)]
+    daily[125] = 100
+    daily[126] = 700
+    let two = Insight.of(History.from_daily(1000, daily)?, [], "app").jumps
+    assert [j.stars for j in two] == [700u64, 500]
+    assert two[1].release == .None
+}
+
+test "a launch is measured by the days after it" {
+    let daily = quiet(200, 30)
+    for (i, stars) in [(0u64, 3000u64), (1, 2000), (2, 130), (3, 110), (30, 125)] { daily[i] = stars }
+    let jumps = Insight.of(History.from_daily(20000, daily)?, [], "app").jumps
+    // Four times 30 stars.
+    assert [(j.from, j.to) for j in jumps] == [(20000i64, 20002i64), (20030, 20030)]
+}
+
+test "what is usual in the first two months comes from days 11 to 60, rounded up to a star" {
+    // Half of those days brought 10 stars and half 19: the usual number is 14.5, so 15.
+    let daily: Vec<u64> = [if i < 10 { 1 } else if i < 35 { 10 } else { 19 } for i in 0..100]
+    daily[2] = 59
+    daily[8] = 60
+    assert [j.from for j in Insight.of(History.from_daily(20000, daily)?, [], "app").jumps] == [20008i64]
+}
+
+test "the days before it are asked what is usual from day 61 on" {
+    // The usual number is 2 for days 11 to 60, and 10 for the 57 days that day 61 looks back on.
+    let daily: Vec<u64> = [if i < 10 { 100 } else if i >= 36 && i < 59 { 10 } else if i == 59 || i == 60 { 20 } else { 2 } for i in 0..100]
+    let jumps = Insight.of(History.from_daily(20000, daily)?, [], "app").jumps
+    assert [(j.from, j.to) for j in jumps] == [(20000i64, 20009i64), (20059, 20059)]
+}
+
+test "steady growth has no jumps, and neither has a history shorter than a month" {
+    assert Insight.of(History.from_daily(20000, quiet(500, 1000))?, [], "app").jumps.len() == 0
+    let young = quiet(29, 30)
+    young[0] = 3000
+    let found = Insight.of(History.from_daily(20000, young)?, [], "app")
+    assert found.too_young && found.jumps.len() == 0
+    assert (found.best_day, found.best_stars) == (20000, 3000)
+    young.push(30)
+    assert Insight.of(History.from_daily(20000, young)?, [], "app").jumps.len() == 1
+}
+
+test "stars without a date are no day of their own" {
+    let daily = quiet(100, 2)
+    daily[0] = 5000
+    daily[50] = 90
+    let old = Insight.of(History.from_daily(ALL_DATED_FROM - 1, daily)?, [], "app")
+    assert old.undated == 5000
+    assert (old.best_day, old.best_stars) == (ALL_DATED_FROM + 49, 90)
+    // The days with a date hold less than half of all stars.
+    assert old.half_days == 0
+    daily[0] = 100
+    // 98 days of 2 stars and one of 90: the best day and 52 others make half of 386.
+    assert Insight.of(History.from_daily(ALL_DATED_FROM - 1, daily)?, [], "app").half_days == 53
+    daily[0] = 5000
+    assert [(j.from, j.stars) for j in old.jumps] == [(ALL_DATED_FROM + 49, 90u64)]
+    let later = Insight.of(History.from_daily(ALL_DATED_FROM, daily)?, [], "app")
+    assert later.undated == 0
+    assert later.best_stars == 5000
+}
+
+test "days with a date right after stars without one can be a jump" {
+    let daily = quiet(100, 2)
+    for (i, stars) in [(0u64, 5000u64), (1, 300), (2, 280), (3, 260)] { daily[i] = stars }
+    let start = ALL_DATED_FROM - 200
+    let found = Insight.of(History.from_daily(start, daily)?, [], "app")
+    assert found.undated == 5000
+    assert [(j.from, j.to, j.stars) for j in found.jumps] == [(start + 1, start + 3, 840u64)]
+}
+
+test "the release beside the best day need not be the one of its jump" {
+    let daily = quiet(100, 10)
+    for i in 50..70 { daily[i] = 200 }
+    daily[65] = 900
+    let found = Insight.of(History.from_daily(1000, daily)?, [Release { tag: "v2.0.0", day: 1049, pre: false }, Release { tag: "v2.0.1", day: 1064, pre: false }], "app")
+    assert (found.jumps[0].release ?? Release { tag: "", day: 0, pre: false }).tag == "v2.0.0"
+    assert (found.best_release ?? Release { tag: "", day: 0, pre: false }).tag == "v2.0.1"
+}
+
+test "the floor follows the size of the repository" {
+    assert Insight.of(History.from_daily(0, quiet(50, 1))?, [], "app").jump_floor == 10
+    assert Insight.of(History.from_daily(0, quiet(50, 100))?, [], "app").jump_floor == 50
+    assert Insight.of(History.from_daily(0, quiet(50, 9000))?, [], "app").jump_floor == 120
+}
+
+/// The median the plain way, to check the sliding one against: of the days from 60 to 4 back, or, while
+/// there are fewer, of days 11 to 60.
+priv fn plain_median(daily: [u64], i: u64) -> u64 {
+    if i < 60 {
+        let first = [daily[k] for k in 10..60]
+        first.sort()
+        return (first[24] + first[25] + 1) / 2
+    }
+    let days = [daily[k] for k in i - 60..i - 3]
+    days.sort()
+    days[28]
+}
+
+test "the sliding median finds the same days as sorting every window" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let daily: Vec<u64> = [if rng.range_i64(0, 12) == 0 { rng.range_i64(0, 900).to_u64() } else { rng.range_i64(0, 40).to_u64() } for _ in 0..300]
+    daily[0] = 1
+    let h = History.from_daily(0, daily)?
+    let hits: Vec<i64> = []
+    for i in 0..300 {
+        if daily[i] >= std.num.max(20, 4 * plain_median(daily, i)) { hits.push(i.to_i64()) }
+    }
+    let jumps = find_jumps(h, h.start(), 20)
+    for day in hits { assert jumps.any({ j => day >= j.from && day <= j.to }) }
+    for j in jumps { assert hits.contains(j.from) && hits.contains(j.to) }
+}

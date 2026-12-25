@@ -1,0 +1,139 @@
+/// A repository's stars as one running total per day, made from the weekly pages GitHub sends.
+namespace bloodgit
+
+/// Most weeks GitHub puts on one page; a shorter page is the last one.
+pub const WEEKS_PER_PAGE: u64 = 30
+/// GitHub refuses a higher page number.
+pub const MAX_PAGES: u64 = 100
+/// No history adds up to more, so the arithmetic of a chart can't overflow.
+priv const MAX_STARS: u64 = 1_000_000_000_000
+
+/// One week as GitHub sends it: `week` is its first day in Unix seconds, `days` its daily counts.
+@derive(std.Json, Eq, Show)
+pub struct Week { week: i64, total: u64, days: Vec<u64> }
+
+@derive(std.Json, Copy)
+pub struct Count { count: u64 }
+
+/// Stars day by day. `sums[i]` is the total at the end of day `start + i`, so the stars of any
+/// stretch of days cost one subtraction.
+@derive(Eq, Show)
+pub struct History { priv start: i64, priv sums: Vec<u64> }
+
+/// Reads one page of `GET /repos/{owner}/{repo}/stargazers/history`.
+pub fn parse_weeks(json: str) -> Vec<Week> fails { Error } {
+    let weeks = try { std.json.decode<Vec<Week>>(json)? } catch {
+        std.json.Bad { at, .. } => fail .BadData { reason: "history is not the expected JSON at byte $at" }
+    }
+    for w in weeks {
+        if day_of(w.week) is .None || w.week % DAY_SECONDS != 0 {
+            fail .BadData { reason: "week ${w.week} does not start at a UTC midnight" }
+        }
+        if w.days.len() != 7 { fail .BadData { reason: "week ${w.week} has ${w.days.len()} days" } }
+        if sum(w.days)? != w.total { fail .BadData { reason: "week ${w.week} doesn't add up to its total" } }
+    }
+    weeks
+}
+
+/// Reads `GET /repos/{owner}/{repo}/stargazers/count`.
+pub fn parse_count(json: str) -> u64 fails { Error } {
+    let c = try { std.json.decode<Count>(json)? } catch {
+        std.json.Bad { at, .. } => fail .BadData { reason: "count is not the expected JSON at byte $at" }
+    }
+    c.count
+}
+
+/// `a + b`, where `a` is within [[MAX_STARS]] and `b` can be anything GitHub sent. An error, not a
+/// trap: a trap would stop the whole server.
+priv fn add(a: u64, b: u64) -> u64 fails { Error } {
+    if b > MAX_STARS || a + b > MAX_STARS { fail .BadData { reason: "more than $MAX_STARS stars" } }
+    a + b
+}
+
+priv fn sum(xs: [u64]) -> u64 fails { Error } {
+    let total: u64 = 0
+    for x in xs { total = add(total, x)? }
+    total
+}
+
+/// The history that starts on day `start` with these daily counts. Days before the first star are
+/// left out; a repository without stars keeps its last day.
+pub fn History.from_daily(start: i64, daily: [u64]) -> History fails { Error } {
+    if start < 0 || start > LAST_DAY || daily.len() == 0 || start + daily.len().to_i64() - 1 > LAST_DAY {
+        fail .BadData { reason: "history of ${daily.len()} days from day $start" }
+    }
+    let skipped: u64 = 0
+    while skipped + 1 < daily.len() && daily[skipped] == 0 { skipped += 1 }
+    let sums: Vec<u64> = Vec.with_capacity(daily.len() - skipped)
+    let total: u64 = 0
+    for i in skipped..daily.len() {
+        total = add(total, daily[i])?
+        sums.push(total)
+    }
+    History { start: start + skipped.to_i64(), sums }
+}
+
+/// The history from GitHub's newest-first weeks. GitHub always sends whole weeks, so the days after
+/// `today` are left out, unless one of them already has a star.
+pub fn History.from_weeks(weeks: [Week], today: i64) -> History fails { Error } {
+    if weeks.len() == 0 { return History.from_daily(today, [0])? }
+    let start = day_of(weeks[weeks.len() - 1].week) ?? 0
+    let daily: Vec<u64> = []
+    for i in 0..weeks.len() {
+        let w = weeks[weeks.len() - 1 - i]
+        let day = day_of(w.week) ?? fail .BadData { reason: "week ${w.week} is out of range" }
+        if day < start + daily.len().to_i64() { fail .BadData { reason: "weeks are not newest first at ${w.week}" } }
+        while start + daily.len().to_i64() < day { daily.push(0) }
+        for stars in w.days { daily.push(stars) }
+    }
+    while daily.len() > 1 && start + daily.len().to_i64() - 1 > today && daily[daily.len() - 1] == 0 {
+        let _ = daily.pop() ?? 0
+    }
+    History.from_daily(start, daily)?
+}
+
+/// The day of the first star.
+pub fn History.start(h: History) -> i64 { h.start }
+/// The last day counted.
+pub fn History.end(h: History) -> i64 { h.start + h.sums.len().to_i64() - 1 }
+pub fn History.len(h: History) -> u64 { h.sums.len() }
+pub fn History.total(h: History) -> u64 { h.by_end_of(h.end()) }
+
+/// Every star given up to the end of `day`: 0 before the first day, the total after the last.
+pub fn History.by_end_of(h: History, day: i64) -> u64 {
+    if day < h.start || h.sums.len() == 0 { return 0 }
+    let i = std.num.min((day - h.start).to_u64(), h.sums.len() - 1)
+    h.sums[i]
+}
+
+/// Stars at a moment between two days: `20000.5` is noon of day 20000.
+pub fn History.at(h: History, moment: f64) -> f64 {
+    let day = std.f64.floor(moment)
+    let before = h.by_end_of(day.to_i64() - 1).to_f64()
+    before + (h.by_end_of(day.to_i64()).to_f64() - before) * (moment - day)
+}
+
+/// Stars given on one day.
+pub fn History.on(h: History, day: i64) -> u64 { h.gained(day, day) }
+/// Stars of every day, from the first.
+pub fn History.daily(h: History) -> Vec<u64> { [h.on(day) for day in h.start()..=h.end()] }
+
+/// 2012-12-01. No history that starts later has [[History.undated]] stars, and nearly all earlier ones do.
+pub const ALL_DATED_FROM: i64 = 15675
+
+/// Stars that GitHub has no date for, because they are older than its dates. It counts them on a
+/// repository's first day, which then holds hundreds of times as many as the days after it.
+pub fn History.undated(h: History) -> u64 {
+    let first = h.on(h.start())
+    let week_after = h.gained(h.start() + 1, h.start() + 7)
+    if h.start() < ALL_DATED_FROM && first >= 10 && first * 7 > week_after * 10 { first } else { 0 }
+}
+
+/// Stars given from the start of day `from` to the end of day `to`.
+pub fn History.gained(h: History, from: i64, to: i64) -> u64 {
+    if to < from { return 0 }
+    h.by_end_of(to) - h.by_end_of(from - 1)
+}
+
+/// Stars of the last `days` days, leaving out the last `skip`.
+pub fn History.lately(h: History, days: i64, skip: i64 = 0) -> u64 { h.gained(h.end() - skip - days + 1, h.end() - skip) }

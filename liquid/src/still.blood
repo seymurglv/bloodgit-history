@@ -1,0 +1,111 @@
+/// The ink of the page as a picture that stands still, for drawings that leave the site: the same water,
+/// run for a while and stopped.
+namespace liquid
+
+/// Cells of ink in a cell of water, both ways.
+pub const FINE: u64 = 3
+priv const STEPS: u32 = 130
+priv const DT: f32 = 0.036
+/// The first steps let out more, so that there is something to see at the end.
+priv const RUSH: u32 = 28
+
+/// How much ink is where: `wide` numbers in a row.
+pub struct Still { wide: u64, high: u64, ink: Vec<f32> }
+
+/// Lets ink run from a line and stops it in the middle of its way. `line` and `strength` have a number for
+/// each column, as in [[bleed]], `high` is the number of rows. Both sizes are multiples of [[FINE]].
+pub fn still(line: [f32], strength: [f32], high: u64) -> Still {
+    let wide = line.len() / FINE
+    let rows = high / FINE
+    let cells = wide * rows
+    if wide < 5 || rows < 5 || strength.len() != line.len() { return Still { wide: line.len(), high, ink: Vec.filled(line.len() * high, 0.0) } }
+    let open: Vec<f32> = Vec.filled(cells, 1.0)
+    for row in 0..rows {
+        for column in 0..wide {
+            if row == 0 || row == rows - 1 || column == 0 || column == wide - 1 { open[row * wide + column] = 0.0 }
+        }
+    }
+    let full: Vec<f32> = Vec.filled(cells, 1.0)
+    let (u, v, old_u, old_v): (Vec<f32>, Vec<f32>, Vec<f32>, Vec<f32>) = (Vec.filled(cells, 0.0), Vec.filled(cells, 0.0), Vec.filled(cells, 0.0), Vec.filled(cells, 0.0))
+    let ink: Vec<f32> = Vec.filled(cells * FINE * FINE, 0.0)
+    let next: Vec<f32> = Vec.filled(cells * FINE * FINE, 0.0)
+    let k = Ink { wide, fine: FINE, dt: DT, weight: 36.0, fall: 0.8, swirl: 18.0, keep: 0.9962, calm: 0.963 }
+    for i in 0..STEPS {
+        pass(mut ink, mut next, mut u, mut v, mut old_u, mut old_v, open, full, line, strength, k, 6, i.to_f32() * DT, if i < RUSH { 22.0 } else { 7.0 })
+        std.mem.swap(mut ink, mut next)
+    }
+    Still { wide: wide * FINE, high: rows * FINE, ink }
+}
+
+/// Twice as many cells both ways, without a corner where two of them meet.
+priv fn Still.finer(s: Still) -> Still {
+    let (wide, high) = (s.wide * 2, s.high * 2)
+    let ink: Vec<f32> = Vec.with_capacity(wide * high)
+    for row in 0..high {
+        // A new cell is nearer to one of the old rows than to the next, and the same goes for columns.
+        let near = row / 2 * s.wide
+        let far = (if row % 2 == 0 { std.num.max(row / 2, 1) - 1 } else { std.num.min(row / 2 + 1, s.high - 1) }) * s.wide
+        for column in 0..s.wide {
+            let left = std.num.max(column, 1) - 1
+            let right = std.num.min(column + 1, s.wide - 1)
+            let here = s.ink[near + column] * 0.5625 + s.ink[far + column] * 0.1875
+            ink.push(here + s.ink[near + left] * 0.1875 + s.ink[far + left] * 0.0625)
+            ink.push(here + s.ink[near + right] * 0.1875 + s.ink[far + right] * 0.0625)
+        }
+    }
+    Still { wide, high, ink }
+}
+
+/// A picture of it, `wide` by `high` points, each from 0 for clear water to 1 for the brightest red: thick ink
+/// is brighter, and so is what faces the light above it on the left. `lit` is how much the light counts.
+pub fn Still.picture(s: Still, wide: u64, high: u64, lit: f32) -> Vec<f32> {
+    let fine = Still { wide: s.wide, high: s.high, ink: s.ink.clone() }
+    let times: u64 = 1
+    while fine.wide * 3 < wide * 2 { fine = fine.finer(); times *= 2 }
+    let shaded = fine.shaded(times, lit)
+    let part_x = fine.wide.to_f32() / wide.to_f32()
+    let part_y = fine.high.to_f32() / high.to_f32()
+    let out: Vec<f32> = Vec.with_capacity(wide * high)
+    for row in 0..high {
+        let y = std.f32.max(0.0, std.f32.min((row.to_f32() + 0.5) * part_y - 0.5, fine.high.to_f32() - 1.01))
+        let first = y.to_u32().to_u64()
+        let down = y - first.to_f32()
+        for column in 0..wide {
+            let x = std.f32.max(0.0, std.f32.min((column.to_f32() + 0.5) * part_x - 0.5, fine.wide.to_f32() - 1.01))
+            let at = x.to_u32().to_u64()
+            let right = x - at.to_f32()
+            let i = first * fine.wide + at
+            let above = shaded[i] + (shaded[i + 1] - shaded[i]) * right
+            let below = shaded[i + fine.wide] + (shaded[i + fine.wide + 1] - shaded[i + fine.wide]) * right
+            out.push(above + (below - above) * down)
+        }
+    }
+    out
+}
+
+/// How bright each cell is. `times` is how many of them were one before.
+priv fn Still.shaded(s: Still, times: u64, lit: f32) -> Vec<f32> {
+    let (wide, high) = (s.wide, s.high)
+    let far = times * 5 / 2
+    let out: Vec<f32> = Vec.with_capacity(wide * high)
+    for row in 0..high {
+        let above = (std.num.max(row, 1) - 1) * wide
+        let below = std.num.min(row + 1, high - 1) * wide
+        let far_above = (std.num.max(row, far) - far) * wide
+        let far_below = std.num.min(row + far, high - 1) * wide
+        for column in 0..wide {
+            let at = row * wide + column
+            let here = s.ink[at]
+            // Threads thinner than the cells would blur, so what stands out stands out a little more.
+            let round = (s.ink[row * wide + std.num.max(column, far) - far] + s.ink[row * wide + std.num.min(column + far, wide - 1)] + s.ink[far_above + column] + s.ink[far_below + column]) * 0.25
+            let thick = here + (here - round) * 1.1
+            if thick < 0.004 { out.push(0.0); continue }
+            let sx = (s.ink[row * wide + std.num.max(column, 1) - 1] - s.ink[row * wide + std.num.min(column + 1, wide - 1)]) * 2.6 * times.to_f32()
+            let sy = (s.ink[above + column] - s.ink[below + column]) * 2.6 * times.to_f32()
+            let light = (sx * -0.45 + sy * -0.75 + 0.62) / std.f32.sqrt(sx * sx + sy * sy + 1.0) / 1.07
+            let body = 1.0 - std.f32.exp(-thick * 1.9)
+            out.push(std.f32.max(0.0, std.f32.min(1.0, body * (1.0 - lit + lit * (0.42 + 0.95 * light)))))
+        }
+    }
+    out
+}
