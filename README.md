@@ -8,7 +8,7 @@
 
 See the days that made a project, the release beside each jump, and who overtook whom.
 
-[Open the site](https://bloody-history.vercel.app) · [Run it](#run-it) · [How it works](docs/how-it-works.md) · [What a number means](docs/numbers.md)
+[Open the site](https://bloodgit-history.vercel.app) · [Run it](#run-it) · [How it works](docs/how-it-works.md) · [What a number means](docs/numbers.md)
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/pictures/home-dark.webp"><img alt="The front page: the star histories of five frontend frameworks, with blood running from the lit line and six smaller blocks around the chart" src="docs/pictures/home-light.webp"></picture>
 
