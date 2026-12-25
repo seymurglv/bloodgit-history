@@ -1,0 +1,83 @@
+namespace liquid
+
+priv fn room() -> Vec<f32> { [0.0 for _ in 0..VEIN * 900] }
+priv fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.01 * std.f32.max(1.0, std.f32.abs(b)) }
+
+test "all blood that is needed leaves the heart, and none is lost where a vessel divides" {
+    let nodes = room()
+    let count = heart(mut nodes, 300.0, 200.0)
+    count = strew(mut nodes, count, 300, 7, 600.0, 400.0)
+    trace(mut nodes, count)
+    assert count > 300
+    for i in 0..count {
+        let out: f32 = 0.0
+        for j in 1..count { if nodes[j * VEIN + 2].to_u32().to_u64() == i { out += nodes[j * VEIN + 3] } }
+        // A place that is served takes 1 for itself, a mere fork nothing.
+        let kept = nodes[i * VEIN + 3] - out
+        assert close(kept, 0.0) || close(kept, 1.0)
+    }
+}
+
+test "every vessel leads away from the heart" {
+    let nodes = room()
+    let count = heart(mut nodes, 0.0, 0.0)
+    count = strew(mut nodes, count, 200, 3, 500.0, 500.0)
+    trace(mut nodes, count)
+    for i in 1..count {
+        let from = nodes[i * VEIN + 2].to_u32().to_u64()
+        assert nodes[i * VEIN + 5] > nodes[from * VEIN + 5]
+        assert wide(nodes[i * VEIN + 3], 0.5) <= wide(nodes[from * VEIN + 3], 0.5)
+    }
+}
+
+test "a place beside a vessel splits it, and one on it changes nothing" {
+    let nodes = room()
+    let count = heart(mut nodes, 0.0, 0.0)
+    count = join(mut nodes, count, 200.0, 0.0, 1.0)
+    assert count == 2
+    assert join(mut nodes, count, 100.0, 2.0, 1.0) == 2
+    count = join(mut nodes, count, 120.0, 60.0, 1.0)
+    assert count == 4
+    // The fork is upstream of the place, and both branches come out of it.
+    assert nodes[2 * VEIN] > 60.0 && nodes[2 * VEIN] < 110.0
+    assert nodes[VEIN + 2] == 2.0 && nodes[3 * VEIN + 2] == 2.0
+    assert nodes[2 * VEIN + 3] == 2.0 && nodes[3] == 2.0
+}
+
+test "the pieces of a vessel follow each other, and never leave their room" {
+    let nodes = room()
+    let count = heart(mut nodes, 100.0, 100.0)
+    count = strew(mut nodes, count, 40, 5, 200.0, 200.0)
+    trace(mut nodes, count)
+    let out: Vec<f32> = [0.0 for _ in 0..VESSEL * 90]
+    let made = vessels(nodes, count, 0.5, mut out)
+    assert made > count && made <= 90
+    for i in 1..made {
+        let (a, b) = ((i - 1) * VESSEL, i * VESSEL)
+        // Either it goes on, or a new vessel begins at a node.
+        if out[b + 3] == out[a + 7] && out[b + 3] > 0.0 { assert out[b] == out[a + 4] && out[b + 1] == out[a + 5] }
+    }
+    let none: Vec<f32> = []
+    assert vessels(nodes, count, 0.5, mut none) == 0
+}
+
+test "a life as one vessel: all stars go through the stem, and a better month has the thicker twig" {
+    let nodes = room()
+    let months: Vec<f32> = []
+    for m in 0..30 {
+        let stars: f32 = if m == 7 { 900.0 } else if m == 9 { 0.0 } else { 30.0 }
+        months.push(stars)
+        months.push(0.0)
+        months.push(0.0)
+    }
+    let count = family(mut nodes, mut months, 10, 600.0, 300.0, 1000.0)
+    trace(mut nodes, count)
+    assert close(nodes[3], 1000.0)
+    let best: f32 = 0.0
+    for i in 1..count { if nodes[i * VEIN] == months[7 * 3 + 1] && nodes[i * VEIN + 1] == months[7 * 3 + 2] { best = nodes[i * VEIN + 3] } }
+    assert close(best, 1000.0 * 900.0 / (900.0 + 28.0 * 30.0))
+    // Every twig ends inside the picture.
+    for m in 0..30 { assert months[m * 3 + 1] > 0.0 && months[m * 3 + 1] < 600.0 && months[m * 3 + 2] > 0.0 && months[m * 3 + 2] < 300.0 }
+    let none: Vec<f32> = []
+    assert family(mut nodes, mut none, 0, 600.0, 300.0, 1000.0) == 0
+}

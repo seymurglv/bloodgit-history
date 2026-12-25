@@ -6,7 +6,7 @@
 :root {
   color-scheme: dark;
   --bg: #0A0909; --panel: #171515; --raise: #201D1D; --ink: #F3F1F0; --mute: #8E8988; --line: #242121; --axis: #4A4544; --edge: #6E6867;
-  --red: #E5203F; --onred: #FFFFFF;
+  --vein: #4A121D; --red: #E5203F; --onred: #FFFFFF;
   /* Lines that are not lit. Told apart from each other and from the red, also by the colour-blind. */
   --tone-1: #998FE6; --tone-2: #09B6A0; --tone-3: #D58945; --tone-4: #85478B; --tone-5: #477118;
   --block: #171515; --block-panel: #201D1D; --block-raise: #2A2626;
@@ -18,7 +18,7 @@
 :root[data-theme="light"] {
   color-scheme: light;
   --bg: #FDFDFC; --panel: #FFFFFF; --raise: #F2F1EF; --ink: #111111; --mute: #706D6B; --line: #EAE8E6; --axis: #C4C0BD; --edge: #8B8784;
-  --red: #D3142F; --onred: #FFFFFF;
+  --vein: #EDBFC5; --red: #D3142F; --onred: #FFFFFF;
   --tone-1: #9273C6; --tone-2: #219A88; --tone-3: #BC722B; --tone-4: #0B5394; --tone-5: #376000;
   --block: #FFFFFF; --block-panel: #F6F5F3; --block-raise: #EDEBE8;
   --shade: 0 12px 36px rgb(0 0 0 / .13);
@@ -471,7 +471,7 @@ input[type="range"]:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 4px var(
 
 /* The map */
 .ocean { height: clamp(380px, calc(100vh - 400px), 680px); }
-.ocean .over { inset: 0; pointer-events: none; } .ocean canvas:not(.drip) { display: block; width: 100%; height: 100%; touch-action: pan-y; }
+.ocean .over { inset: 0; pointer-events: none; } .ocean canvas:not(.drip, .veins) { display: block; width: 100%; height: 100%; touch-action: pan-y; }
 .told { display: flex; flex-wrap: wrap; gap: 0 14px; min-height: 28px; margin-top: 14px; }
 .told span { color: var(--mute); font-variant-numeric: tabular-nums; }
 .told + .under { max-width: 60em; font-size: 13px; }
@@ -531,6 +531,10 @@ kbd { font: 400 11px var(--mono); color: var(--mute); }
 .part[data-part="calendar"] .slip:has(button:nth-of-type(15)) { gap: 13px; }
 .calendar { position: relative; overflow-x: auto; scrollbar-width: none; }
 .weeks { min-width: 680px; }
+.family { position: relative; flex: 1; min-height: 250px; margin: 14px 0 6px; touch-action: pan-y; }
+.family .veins { z-index: 0; mask-image: none; }
+.family span { position: absolute; translate: -50%; color: var(--mute); font: 400 11px var(--mono); pointer-events: none; }
+.ring { position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1.5px solid var(--ink); border-radius: 50%; pointer-events: none; }
 .months, .squares { display: grid; grid-template-columns: repeat(54, minmax(0, 1fr)); gap: 3px; }
 .months { color: var(--mute); font: 400 11px var(--mono); margin-bottom: 8px; }
 .months span { white-space: nowrap; width: 0; }
@@ -545,7 +549,12 @@ kbd { font: 400 11px var(--mono); color: var(--mute); }
 
 /* A page of blocks. They lie where the script puts them; without it they follow each other. */
 .repo.repo { padding: 10px 0 40px; }
-.blocks { position: relative; margin-top: 18px; user-select: none; -webkit-user-select: none; }
+/* Vessels run behind the blocks, and shine through them a little, as through skin. */
+.veins { position: absolute; z-index: -1; pointer-events: none; mask-image: linear-gradient(transparent, #000 34px, #000 calc(100% - 40px), transparent); }
+.ocean { isolation: isolate; } .ocean .veins { mask-image: none; }
+.vigil { position: relative; isolation: isolate; } .vigil .veins { mask-image: none; }
+.veined .block { background: color-mix(in srgb, var(--panel) 90%, transparent); }
+.blocks { isolation: isolate; position: relative; margin-top: 18px; user-select: none; -webkit-user-select: none; }
 .blocks::after { content: ""; position: absolute; inset: 100% 0 auto; height: 40px; } /* the ground is within reach of the hand too */
 .block { position: relative; border-radius: 16px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; contain: layout paint; }
 .laid .block { position: absolute; top: 0; left: 0; will-change: transform; }

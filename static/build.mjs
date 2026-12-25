@@ -2,13 +2,14 @@
 // OUT/site is what visitors get; vercel.json says how Vercel serves it. The repositories come from data/, or from a
 // JSON list, which may be compressed with gzip. The origin is the address the site will have, for link previews.
 // The pages and pictures are drawn here once by the same program that runs in the browser, `engine.wasm`.
-import { copyFile, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { gunzipSync } from 'node:zlib';
 import { startEngine } from './engine.js';
+import { join as joined } from './join.mjs';
 
 const here = import.meta.dirname;
 const web = join(here, '..', 'web');
@@ -47,9 +48,10 @@ if (!isMainThread) {
   const files = join(out, '-', 'web');
 
   /* The files of the interface, and what the program needs in the browser. */
-  await cp(web, files, { recursive: true });
-  await rm(join(files, 'index.html'));
-  for (const name of ['engine.wasm', 'engine.js', 'worker.js', 'page.js', 'key.js', 'static.css']) await copyFile(join(here, name), join(files, name));
+  await cp(web, files, { recursive: true, filter: (name) => !name.endsWith('index.html') && (!name.endsWith('.js') || name.endsWith('theme.js')) });
+  await copyFile(join(here, 'engine.wasm'), join(files, 'engine.wasm'));
+  for (const name of ['page', 'worker']) await writeFile(join(files, `${name}.js`), await joined(name, [here, web]));
+  await writeFile(join(files, 'app.css'), `${await readFile(join(web, 'app.css'), 'utf8')}\n${await readFile(join(here, 'static.css'), 'utf8')}`);
 
   let records;
   if (values.records) {
@@ -66,7 +68,7 @@ if (!isMainThread) {
 
   /* The server's page, with `page.js` between the interface and the server that isn't there. */
   let template = await readFile(join(web, 'index.html'), 'utf8');
-  template = change(template, '<script type="module" src="/-/web/app.js"></script>', '<link rel="stylesheet" href="/-/web/static.css">\n<script type="module" src="/-/web/page.js"></script>');
+  template = change(template, '<script type="module" src="/-/web/app.js"></script>', '<script type="module" src="/-/web/page.js"></script>');
   template = change(template, 'The server and the ink are written in <a href="https://blood-lang.org/">Blood</a>.', 'All that is worked out and drawn here, and the ink, is written in <a href="https://blood-lang.org/">Blood</a> and runs in your browser.');
 
   const inputs = { wasm: await readFile(join(here, 'engine.wasm')), records, template, origin: values.origin, fonts: await Promise.all(FONTS.map((name) => readFile(join(web, name)))) };

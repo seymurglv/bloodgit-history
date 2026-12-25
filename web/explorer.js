@@ -13,7 +13,7 @@ const TONES = 5; // a colour for each line, for when it is not the lit one
 export function colors(el) {
   const css = getComputedStyle(el);
   const get = (name) => css.getPropertyValue(name).trim();
-  return { ink: get('--ink'), mute: get('--mute'), line: get('--line'), axis: get('--axis'), panel: get('--bg'), red: get('--red'), tones: Array.from({ length: TONES }, (_, i) => get(`--tone-${i + 1}`)), font: get('--font'), mono: get('--mono') };
+  return { ink: get('--ink'), mute: get('--mute'), line: get('--line'), axis: get('--axis'), panel: get('--bg'), red: get('--red'), vein: get('--vein'), tones: Array.from({ length: TONES }, (_, i) => get(`--tone-${i + 1}`)), font: get('--font'), mono: get('--mono') };
 }
 
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));

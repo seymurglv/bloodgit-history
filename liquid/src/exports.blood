@@ -140,3 +140,30 @@ pub fn exported_puddle(mut deep: [f32], mut wave: [f32], mut rate: [f32], mut dr
     set[11] = puddle(mut deep, mut wave, mut rate, mut drops, touch, ground, set[0])
     puddles_drawn(deep, wave, ground, mut out).to_u32()
 }
+
+/// Lets vessels grow, and draws them. `set` holds the room (width, height), the heart (x, y), how many places to strew
+/// over the room, a number that makes each net its own, and half the width of the thinnest vessel; how many nodes there
+/// are comes back in the last number. `ends` holds the places that are served first: x, y, and how much blood they need.
+/// Answers how many pieces are in `out`.
+@export("liquid_veins")
+pub fn exported_veins(ends: [f32], mut nodes: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 { return 0 }
+    let count = heart(mut nodes, set[2], set[3])
+    for i in 0..ends.len() / 3 { count = join(mut nodes, count, ends[i * 3], ends[i * 3 + 1], ends[i * 3 + 2]) }
+    count = strew(mut nodes, count, std.f32.max(0.0, set[4]).to_u32().to_u64(), std.f32.max(0.0, set[5]).to_u32().to_u64(), set[0], set[1])
+    trace(mut nodes, count)
+    set[7] = count.to_f32()
+    vessels(nodes, count, set[6], mut out).to_u32()
+}
+
+/// The life of a repository as one vessel. `set` holds the size of the picture (2), which month the first one is, how
+/// much blood all stars together are, and half the width of the thinnest vessel; how many nodes there are comes back
+/// in the last number. `months` holds three numbers each: the stars, and room for where the twig ends.
+@export("liquid_family")
+pub fn exported_family(mut months: [f32], mut nodes: [f32], mut out: [f32], mut set: [f32]) -> u32 {
+    if set.len() < 8 { return 0 }
+    let count = family(mut nodes, mut months, std.f32.max(0.0, set[2]).to_u32().to_u64(), set[0], set[1], set[3])
+    trace(mut nodes, count)
+    set[7] = count.to_f32()
+    vessels(nodes, count, set[4], mut out).to_u32()
+}

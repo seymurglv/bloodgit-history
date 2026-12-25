@@ -12,7 +12,9 @@ import { Curtain } from './curtain.js';
 import { follow as followIt, followed, follows, news } from './watch.js';
 import { TILES, between, tile, bars, vials, wins, several, glance, peers, table, shares } from './glance.js';
 import { Blocks } from './blocks.js';
+import { Family } from './family.js';
 import { StarMap } from './map.js';
+import { Vigil } from './vigil.js';
 import { Eras, placeRow } from './eras.js';
 
 const app = document.getElementById('app');
@@ -407,6 +409,8 @@ function prime({ habits, daily }) {
 }
 /** How far its blood has dried, 0..1: it begins where a month brings a fifth of what one of its best year did. */
 const dryOf = (repo) => (repo ? Math.max(0, Math.min(1, (0.2 - prime(repo).part) / 0.17)) : 0);
+/** The heart of a page beats once a minute for every star a day its repository gets now. */
+const pulseOf = (repo) => Math.min(150, Math.round((repo?.habits?.pace.now ?? 0) / 30));
 /** The blocks of a page. `desk` answers with the board in the first one, whose ink rests while it is small. */
 function blocksOf(query, { heat, desk, onopen, ...rest }) {
   const usually = $('[data-usual]');
@@ -431,6 +435,7 @@ function redden(blocks, name, chart) {
   if (name) style.setProperty(chart.toneOf(name).slice(4, -1), 'var(--red)');
   const first = chart.repos.find((repo) => repo.repo === name);
   Object.assign(blocks, { heat: heatOf(first), dry: dryOf(first) });
+  if (blocks.pulse && first) blocks.pulse = Math.max(1, pulseOf(first));
   blocks.renew();
 }
 /** Writes the small side of a block. */
@@ -453,7 +458,7 @@ async function home(signal, query) {
       ${block('followed', 'You follow', 'The stars they got since you were last here. The list stays in this browser.', soon, '')}
       ${block('readme', 'Show it on GitHub', site.still ? 'The page of a project on GitHub begins with a file, README.md. This chart can stand in it.' : 'The page of a project on GitHub begins with a file, README.md. This chart can stand in it, and keeps itself up to date.', soon, html`<div class="readme"><figure><figcaption aria-hidden="true"><i></i>README.md</figcaption><div><b></b><span aria-hidden="true"></span><span aria-hidden="true"></span><img alt="" loading="lazy" width="800" height="360"></div></figure>
         <div class="embed"><ol><li>Copy this line.</li><li>Open README.md in your project on GitHub and press the pencil.</li><li>Paste it, and save.</li></ol><code></code><div><button type="button" class="wide" data-copy>Copy the line</button>${savePicture()}</div></div></div>`)}
-    </div>${floor('The more stars last month brought to the red one, the more it bleeds.')}</div>`);
+    </div>${floor(`The more stars last month brought to the red one, the more it bleeds.${reducedMotion() ? '' : ' The heart under it beats with every star that drips in.'}`)}</div>`);
   $('[data-copy]').onclick = (e) => copy(e.currentTarget, $('.embed code').textContent);
   if (site.still) $('[data-save]').onclick = (e) => saveShown(e.currentTarget, $('.readme img'), pictureName(desk.names[0]));
   let pool;
@@ -630,6 +635,7 @@ async function home(signal, query) {
         $('.tube', small).dataset.full = (n % 100) / 100;
         $('.tube', small).firstElementChild.style.setProperty('--w', `${n % 100}%`);
         blocks.shed('pool');
+        blocks.beat();
       }, 250);
       own({ destroy: () => clearInterval(clock) });
     }),
@@ -773,7 +779,6 @@ async function repoPage(signal, name, query, random = false) {
   const biggest = repo.jumps[0]?.stars ?? 1;
   const miles = MILES.map((goal) => [goal, repo.sums.findIndex((sum) => sum >= goal)]).filter(([, at]) => at > 0);
   const [from, to] = [yearOf(repo.start), yearOf(end - 1)];
-  const bestYear = yearOf(repo.best.stars > 1 ? repo.best.day : end - 1);
   const jumps = repo.jumps.length ? html`<ol class="rows jumps">${repo.jumps.map((j, i) => html`<li style="--i:${i}"><button type="button" data-jump="${i}"><span>${dateRange(j.from, j.to)}</span><span class="wet-bar"><i style="width:${Math.max(1.5, (j.stars / biggest) * 100).toFixed(1)}%"></i></span><b>+${number(j.stars)}</b><span>${j.release ? j.release.tag : j.from < (repo.releases_since ?? 0) ? 'older releases not read' : ''}</span></button>${posts(j)}</li>`)}</ol>`
     : html`<p class="under">${repo.too_young ? 'Too young to tell which days are unusual.' : 'It grew evenly: no day had four times its usual stars.'}</p>`;
   const reached = miles.length > 0 && html`<h3>Behind it</h3><ol class="rows miles">${miles.toReversed().map(([goal, at]) => html`<li><button type="button" data-mile="${repo.start + at}"><b>${number(goal)}</b><span>${longDate(repo.start + at)}</span><span>day ${number(at + 1)}</span></button></li>`)}</ol>`;
@@ -785,9 +790,9 @@ async function repoPage(signal, name, query, random = false) {
       ${block('goal', repo.habits.goal ? `On the way to ${compact(repo.habits.goal.stars)}` : 'Milestones', 'How long each round number took.', TILES.goal(repo, null), html`${glance(repo, null, ['next'])}${reached}`)}
       ${block('jumps', 'Jumps', 'Days with at least four times the usual stars. What stands beside one came out near it, which is not proof that it was the cause.', TILES.jumps(repo, null), jumps)}
       ${block('place', 'Among the others', 'Of the repositories tracked here, not all of GitHub.', TILES.place(repo, null), '')}
-      ${block('days', 'Every day', 'The redder a dot, the better the day was for this repository.', TILES.days(repo, null), html`${slip('year', 'Year', Array.from({ length: to - from + 1 }, (_, i) => [from + i, from + i]), bestYear)}<div class="calendar"></div><p class="under" data-tell>&nbsp;</p>${glance(repo, null, ['moment', 'rush'])}`)}
+      ${block('days', 'Every day', 'One vessel: a branch for every year, a twig for every month, as thick as the stars it brought.', TILES.days(repo, null), html`${slip('year', 'Year', [['', 'All years'], ...Array.from({ length: to - from + 1 }, (_, i) => [from + i, from + i])], '')}<div class="family"></div><div class="calendar" hidden></div><p class="under" data-tell>&nbsp;</p>${glance(repo, null, ['moment', 'rush'])}`)}
       ${block('project', 'The project', 'What GitHub says about it.', TILES.project(repo, null), project)}
-    </div>${floor(dryOf(repo) > 0.15 ? `Its blood is drying: last month brought ${prime(repo).part < 0.01 ? 'less than 1' : Math.round(prime(repo).part * 100)}% of what a month of ${prime(repo).year} did.` : 'The more stars last month brought, the more it bleeds.')}</div>
+    </div>${floor(dryOf(repo) > 0.15 ? `Its blood is drying: last month brought ${prime(repo).part < 0.01 ? 'less than 1' : Math.round(prime(repo).part * 100)}% of what a month of ${prime(repo).year} did.` : `The more stars last month brought, the more it bleeds.${reducedMotion() || !pulseOf(repo) ? '' : ` Its heart beats ${pulseOf(repo)} times a minute, once for every star it gets a day.`}`)}</div>
     ${shareWindow(`/${repo.repo}.png`, repo.repo, repo.repo)}`);
   onShare(`/${repo.repo}`);
   news(repo.repo, repo.total);
@@ -806,7 +811,7 @@ async function repoPage(signal, name, query, random = false) {
   const settings = { fixed: repo.repo, signal, view, dockIn: $('[data-block="chart"] .large'), onchange: (names) => { if (ready) keep({ with: names.slice(1).join(','), from: '', to: '' }); settings.marks?.(); if (ready) blocks.freshen('chart', 700); } };
   const host = $('[data-board]');
   let desk;
-  const blocks = onStage = blocksOf(query, { heat: heatOf(repo), dry: dryOf(repo), desk: () => desk, falls: random, kept: 'blocks' });
+  const blocks = onStage = blocksOf(query, { heat: heatOf(repo), dry: dryOf(repo), pulse: pulseOf(repo), desk: () => desk, falls: random, kept: 'blocks' });
   try { desk = await board(host, { ...settings, names: [repo.repo, ...given] }); } catch (error) {
     if (error.name === 'AbortError') return;
     if (!given.length) throw error;
@@ -846,13 +851,13 @@ async function repoPage(signal, name, query, random = false) {
   }).catch(() => {}); // the page is whole without it
   for (const button of $$('[data-jump]')) button.onclick = () => { back(); chart.openJump(repo.jumps[button.dataset.jump]); };
   for (const button of $$('[data-mile]')) button.onclick = () => near(+button.dataset.mile, 60);
-  calendar($('[data-block="days"] .large'), repo, bestYear, (at) => near(at, 20));
+  days($('[data-block="days"] .large'), repo, (at) => near(at, 20));
   const best = day(query.get('day'));
   if (best != null && best >= repo.start && best < end) { chart.fly(best - 30, best + 31); chart.pin(best); }
 }
 
-/** A year of days, a dot each. */
-function calendar(host, repo, first, act) {
+/** All its years as one vessel, or a year of days, a dot each. */
+function days(host, repo, act) {
   const box = $('.calendar', host);
   const tell = $('[data-tell]', host);
   const sorted = repo.daily.filter(Boolean).sort((a, b) => a - b);
@@ -878,14 +883,23 @@ function calendar(host, repo, first, act) {
     const seen = $('.l5', box);
     box.scrollLeft = seen ? seen.offsetLeft - box.clientWidth / 2 : 0;
   };
-  onSlip(host, (_, value) => draw(+value));
+  const family = own(new Family($('.family', host), repo, pulseOf(repo), {
+    tell: (at, stars) => { tell.textContent = at == null ? family.usual : `${monthYear(at)}: ${plural(stars, 'star')}`; },
+    act: (at) => act(at + 15),
+  }));
+  const turn = (year) => {
+    family.host.hidden = Boolean(year);
+    box.hidden = !year;
+    if (year) draw(+year); else tell.textContent = family.usual;
+  };
+  onSlip(host, (_, value) => turn(value));
   const tabs = $('.slip', host);
   const pressed = $('[aria-pressed="true"]', tabs);
   if (pressed && tabs.scrollWidth > tabs.clientWidth + 10) tabs.scrollLeft = pressed.offsetLeft - (tabs.clientWidth - pressed.offsetWidth) / 2;
   box.onpointerover = (e) => { const at = e.target.dataset?.at; tell.textContent = at ? `${fullDate(+at)}: ${plural(repo.daily[at - repo.start], 'star')}` : usual; };
   box.onpointerleave = () => { tell.textContent = usual; };
   box.onclick = (e) => { const at = e.target.dataset?.at; if (at) act(+at); };
-  draw(first);
+  turn('');
 }
 
 /** The repositories in an address, without repeats. */
@@ -988,7 +1002,7 @@ async function mapPage(signal, query) {
   sourceNote({ as_of: data.days.at(-1) });
   const chosen = items.some(({ language }) => language === query.get('language')) ? query.get('language') : '';
   show(html`<div class="page plain top-page map-page"><div class="reading"><div><h1 class="figure">Today</h1><p class="note"></p></div><div class="sieve">${chooser(items, chosen)}</div></div>
-    <div class="ocean"></div><p class="told" aria-live="polite"></p><p class="under">Each drop is one of the ${number(data.tracked)} repositories tracked here. Right: more stars. Up: more of them in the month before. The tail points to where it came from.</p></div>`);
+    <div class="ocean"></div><p class="told" aria-live="polite"></p><p class="under">Each drop is one of the ${number(data.tracked)} repositories tracked here. Right: more stars. Up: more of them in the month before. The tail points to where it came from, and vessels lead to others in the same language.</p></div>`);
   const told = $('.told');
   const usual = matchMedia('(hover: none)').matches ? 'Tap a drop to see the way it took.' : 'Point at a drop to see the way it took, click to keep it.';
   let map;
@@ -1052,10 +1066,10 @@ async function comparePage(signal, query) {
       ${block('years', 'Whose year was it?', 'Of all new stars that year, how many went to each.', soon, '')}
       ${block('passed', 'Overtakes', 'Who passed whom, and who is about to. A lead counts once it has lasted a week.', soon, '')}
       ${block('project', 'The projects', 'What GitHub says about them.', soon, '')}
-    </div>${floor('The more stars last month brought to the red one, the more it bleeds.')}</div>`);
+    </div>${floor(`The more stars last month brought to the red one, the more it bleeds.${reducedMotion() ? '' : ' Its heart beats once a minute for every star it gets a day.'}`)}</div>`);
   const host = $('[data-board]');
   let desk;
-  const blocks = blocksOf(query, { heat: 0.6, kept: 'blocks-compare', desk: () => desk });
+  const blocks = blocksOf(query, { heat: 0.6, pulse: 60, kept: 'blocks-compare', desk: () => desk });
   /** The lit repository is red in the table and in the years, as it is on the chart. */
   const tint = (name, chart) => {
     redden(blocks, name, chart);
@@ -1215,8 +1229,16 @@ async function racePage(signal, query) {
 
 function waiting(text) {
   show(html`<div class="waiting" role="status"><h2>${text}</h2><div class="pulse"></div><p class="mute" data-progress></p></div>`);
+  vigil = own(new Vigil($('.waiting'), true));
 }
-const progress = (words) => { const line = $('[data-progress]'); if (line) line.textContent = words; };
+let vigil;
+const progress = (words) => {
+  const line = $('[data-progress]');
+  if (!line) return;
+  line.textContent = words;
+  const [, done, all = 100] = words.replaceAll(',', '').match(/(\d+)(?:%| of (\d+))/) ?? [];
+  if (done) vigil.come(done / all);
+};
 
 function explain(error) {
   const about = error.repo ? ` ${error.repo}` : '';
@@ -1236,6 +1258,7 @@ function problem(error) {
   document.title = `${title} · BloodGit History`;
   const again = !['not_found', 'bad_name', 'not_here'].includes(error.code);
   show(html`<div class="page plain problem"><h1>${title}</h1><p class="under">${text}</p>${askForm('Show history', '', { value: error.repo ?? '' })}<p class="links"><a href="/top">Top repositories</a><a href="/random">A random one</a>${again && html`<button type="button" class="quiet" data-again>Try again</button>`}</p></div>`);
+  own(new Vigil($('.problem'), false));
   onAsk(app, (repo) => go(`/${repo}`));
   const button = $('[data-again]');
   if (button) button.onclick = () => route();

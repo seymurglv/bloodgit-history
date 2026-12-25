@@ -3,12 +3,14 @@
 import { reducedMotion } from './util.js';
 import { colors } from './explorer.js';
 import { Drip, GROUND } from './drip.js';
+import { Veins } from './veins.js';
 import { rgb } from './wet.js';
 
 const GAP = 14;
 const LIFT = 6; // pixels to move before a press is a drag
 const HOLD = 320; // milliseconds a finger rests before it lifts a block
 const AWAKE = 40; // seconds blood goes on while nobody touches the page
+const SKY = 34; // how far above the blocks the vessels reach
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
 /** What pulls a block to its place: quick, and a little too far. In the hand it follows at once. */
@@ -21,10 +23,11 @@ export class Blocks {
   /**
    * `host` holds the blocks, each with a `.small` and a `.large` pane. The first is the main one. `heat` is how much they
    * bleed, 0..1, and `dry` how far the blood has dried. `onopen(name)` hears which one is big. With `falls` they come down from above, one after another.
+   * `pulse` is how often the heart under them beats in a minute; with 0 it beats when `beat` is called.
    * `kept` is the name of their places in the browser's storage.
    */
-  constructor(host, { heat = 0.5, open, onopen, onorder, falls = false, kept, dry = 0 }) {
-    Object.assign(this, { host, heat, dry, onopen, onorder, kept, hand: { x: 0, y: 0, u: 0, v: 0, on: false }, drag: null, awake: AWAKE });
+  constructor(host, { heat = 0.5, open, onopen, onorder, falls = false, kept, dry = 0, pulse = 0 }) {
+    Object.assign(this, { host, heat, dry, pulse, onopen, onorder, kept, hand: { x: 0, y: 0, u: 0, v: 0, on: false }, drag: null, awake: AWAKE });
     this.all = [...host.querySelectorAll(':scope > .block')].map((el, i) => ({ el, i, name: el.dataset.block, now: null, goal: null, speed: { x: 0, y: 0, w: 0, h: 0 }, settled: false }));
     [this.main] = this.all;
     this.usual = this.all.slice(1).map((block) => block.name);
@@ -35,7 +38,7 @@ export class Blocks {
     this.seen = new ResizeObserver(() => { if (host.clientWidth !== this.wide || innerHeight !== this.high) this.fit(); });
     this.seen.observe(host);
     addEventListener('resize', this.fit);
-    this.recolor = () => { this.red = null; this.vessels = null; this.wake(); };
+    this.recolor = () => { this.red = null; this.vein = null; this.vessels = null; this.wake(); };
     document.addEventListener('themechange', this.recolor);
     this.watch = new IntersectionObserver(([entry]) => { this.visible = entry.isIntersecting; if (this.visible) this.wake(); });
     this.watch.observe(host);
@@ -44,6 +47,7 @@ export class Blocks {
     this.show();
     if (falls && !reducedMotion()) this.fall();
     host.classList.add('laid');
+    if (!reducedMotion()) Veins.behind(host).then((veins) => { if (!veins) return; if (this.gone) { veins.destroy(); return; } this.veins = veins; host.classList.add('veined'); this.sprout(); this.wake(); }).catch((error) => console.warn(error));
     if (!reducedMotion()) Drip.over(host, this.all.length).then((drip) => { if (!drip) return; if (this.gone) { drip.destroy(); return; } this.drip = drip; host.classList.add('bled'); this.stretch(); this.start(); }).catch((error) => console.warn(error)); // the blocks are whole without it
   }
 
@@ -128,7 +132,29 @@ export class Blocks {
     this.stretch();
   }
   /** The canvas and the ground below go with the blocks. */
-  stretch() { this.drip?.size(this.wide, this.tall); this.drip?.ground(this.wide, this.tall + GROUND); }
+  stretch() { this.drip?.size(this.wide, this.tall); this.drip?.ground(this.wide, this.tall + GROUND); this.sprout(); }
+
+  /** Lets the vessels grow behind the blocks, from one side of the window to the other: thick ones to every block, and the hotter
+   *  the repository, the more fine ones between them. */
+  sprout() {
+    const { veins, places } = this;
+    if (!veins) return;
+    const width = document.documentElement.clientWidth;
+    const left = -Math.round(this.host.getBoundingClientRect().left);
+    const height = this.tall + SKY + GROUND + 10;
+    const grown = [width, height, this.heat].join();
+    if (veins.of === grown) return;
+    veins.of = grown;
+    const middle = ({ x, y, w, h }) => [x + w / 2, y + h / 2];
+    const [big, ...small] = places;
+    const [x, y] = middle(big);
+    veins.grow({
+      left, top: -SKY, width, height, heart: [x, y + big.h * 0.12],
+      ends: [...small.map((room) => [...middle(room), 60]), [left + 30, this.tall * 0.3, 40], [left + width - 30, this.tall * 0.7, 40]],
+      many: Math.round(clamp((width * height) / 2600, 120, 620) * (0.45 + this.heat * 0.55)), seed: [...location.pathname].reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 65521, 7),
+    });
+  }
+  beat(force) { this.veins?.beat(force); this.wake(); }
 
   put(block) {
     const { el, now } = block;
@@ -323,12 +349,27 @@ export class Blocks {
       const flows = drip.step(dt, hand);
       if (flows && (this.awake > -4 || (drip.raining && this.awake > -12))) busy = true; // then it stands still, but no drop does so in the air
       drip.draw(this.red ??= colors(this.host).red);
+      if (this.circulate(dt)) busy = true;
       const calm = Math.exp(-dt * 12);
       hand.u *= calm;
       hand.v *= calm;
       if (this.awake > 0 && this.heat > 0.05) busy = true;
     }
     if (busy) this.frame = requestAnimationFrame((next) => this.tick(next)); else this.last = 0;
+  }
+
+  /** The heart under the blocks goes on. */
+  circulate(dt) {
+    const { veins } = this;
+    if (!veins) return false;
+    if (this.pulse && this.awake > 0) {
+      this.due = (this.due ?? 0.8) - dt;
+      if (this.due <= 0) { this.due = 60 / this.pulse; veins.beat(); }
+    }
+    const moves = veins.step(dt);
+    this.vein ??= ['--vein', '--red'].map((name) => rgb(getComputedStyle(this.host).getPropertyValue(name).trim()));
+    veins.draw(...this.vein);
+    return moves;
   }
 
   /** Now and then a little more comes, the more often the hotter the repository. */
@@ -524,5 +565,6 @@ export class Blocks {
     removeEventListener('resize', this.fit);
     document.removeEventListener('themechange', this.recolor);
     this.drip?.destroy();
+    this.veins?.destroy();
   }
 }

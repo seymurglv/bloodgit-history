@@ -3,11 +3,13 @@ import { html, number, compact, plural, monthYear, longDate, isoDate, reducedMot
 import { colors } from './explorer.js';
 import { gloss, rgb } from './wet.js';
 import { Slab } from './slab.js';
+import { Veins } from './veins.js';
 
 const PLAY_SECONDS = 26;
 const LOW = [300, 5]; // where the two scales begin
 const [BEAD, PARTS] = [10, 2]; // numbers and strokes for one drop of blood, as in `springs.blood`
 const FRESH = 0.1; // a repository that got more than this part of its stars in one month is red
+const KIN = 26; // of the drops nearest to the one under the hand that get its blood
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
 export class StarMap {
@@ -25,6 +27,8 @@ export class StarMap {
       this.wet = true;
       this.wake();
     } });
+    // Vessels between repositories of one language lie on the bottom.
+    if (!reducedMotion()) Veins.behind(host).then((veins) => { if (this.gone) { veins?.destroy(); return; } this.veins = veins; this.wake(); }).catch((error) => console.warn(error));
     this.colors = colors(host);
     this.recolor = () => { this.colors = colors(host); this.wake(); };
     document.addEventListener('themechange', this.recolor);
@@ -148,10 +152,30 @@ export class StarMap {
       if (heat < 1) this.drop(ctx, drop, c.axis, (1 - heat) * (this.tongue ? 0.5 : 0.8) * quiet);
       if (heat > 0 && beads) this.bead(beads, drop, heat, quiet, front); else if (heat > 0) this.drop(ctx, drop, c.red, heat * 0.86 * quiet);
     }
+    if (this.link(drops, front, near * 0.11)) busy = true;
     if (front) this.trail(over, front, beads);
     this.names(over, drops, lit, front);
     if (beads) { this.shown = this.next ?? new Map(); this.next = null; this.slab.stir(); }
     if (busy) this.wake(); else this.time = 0;
+  }
+
+  /** Lets vessels grow to the kin of a repository: from the one under the hand to those nearest to it, or from the biggest of the
+   *  chosen language to all of them. Answers whether they still move. */
+  link(drops, front, dt) {
+    const { veins } = this;
+    if (!veins) return false;
+    const mine = drops.filter(({ repo }) => repo.language && repo.language === (this.tongue || front?.language));
+    const root = mine.find(({ repo }) => repo === front) ?? (this.tongue ? mine.reduce((a, b) => (b?.stars > (a?.stars ?? 0) ? b : a), null) : null);
+    const name = root && `${root.repo.repo} ${this.tongue}`;
+    if (name !== this.linked) { this.linked = name; veins.fronts = []; veins.grown = 0; veins.beat(); }
+    if (!root || mine.length < 2) { veins.wither(); veins.draw([0, 0, 0], [0, 0, 0]); return false; }
+    const far = ({ x, y }) => Math.hypot(x - root.x, y - root.y);
+    const ends = mine.filter((drop) => drop !== root).sort((a, b) => far(a) - far(b)).slice(0, this.tongue ? undefined : KIN);
+    veins.grow({ left: 0, top: 0, width: this.width, height: this.height, heart: [root.x, root.y], ends: ends.map(({ x, y }) => [x, y, 6]), many: 0, seed: 1 });
+    const moves = veins.step(dt);
+    const [vein, red] = [rgb(this.colors.vein), rgb(this.colors.red)];
+    veins.draw(vein.map((v, i) => v + (red[i] - v) * 0.5), red);
+    return moves;
   }
 
   scales(ctx) {
@@ -332,6 +356,7 @@ export class StarMap {
   destroy() {
     this.gone = true;
     this.slab.destroy();
+    this.veins?.destroy();
     cancelAnimationFrame(this.frame);
     cancelAnimationFrame(this.running);
     this.seen.disconnect();

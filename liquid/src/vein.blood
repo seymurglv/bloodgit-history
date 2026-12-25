@@ -1,0 +1,235 @@
+/// Vessels: from a heart they branch to every place that needs blood. A new place is joined to the nearest vessel
+/// there is, as arteries are modelled in medicine, and a vessel is as thick as the blood that goes through it asks for:
+/// where it divides, the cubes of the branches add up to the cube of the stem (Murray's law).
+namespace liquid
+
+/// A node: x, y, the node it grew from, how much blood goes through it, the branch that takes most of it on (0 at an
+/// end), how far it is from the heart, and which way the vessel goes there (2). The first node is the heart.
+pub const VEIN: u64 = 8
+/// A drawn piece: x, y, half its width and its way from the heart, at both ends.
+pub const VESSEL: u64 = 8
+
+/// Nearer than this to a vessel, a place is served by it already.
+priv const NEAR: f32 = 7.0
+/// How long a drawn piece is.
+priv const PART: f32 = 9.0
+
+priv fn index(v: f32) -> u64 { std.f32.max(0.0, v).to_u32().to_u64() }
+
+priv fn node(mut nodes: [f32], at: u64, x: f32, y: f32, from: u64, flow: f32) {
+    let n = at * VEIN
+    nodes[n] = x
+    nodes[n + 1] = y
+    nodes[n + 2] = from.to_f32()
+    nodes[n + 3] = flow
+    for i in 4..VEIN { nodes[n + i] = 0.0 }
+}
+
+/// Begins a net with its heart. Answers how many nodes there are.
+pub fn heart(mut nodes: [f32], x: f32, y: f32) -> u64 {
+    if nodes.len() < VEIN { return 0 }
+    node(mut nodes, 0, x, y, 0, 0.0)
+    1
+}
+
+/// Adds a node behind another. The blood it needs is counted all the way from the heart.
+pub fn branch(mut nodes: [f32], count: u64, from: u64, x: f32, y: f32, need: f32) -> u64 {
+    if (count + 1) * VEIN > nodes.len() || from >= count { return count }
+    node(mut nodes, count, x, y, from, need)
+    let at = from
+    while at != 0 {
+        nodes[at * VEIN + 3] += need
+        at = index(nodes[at * VEIN + 2])
+    }
+    nodes[3] += need
+    count + 1
+}
+
+/// Joins a place to the nearest vessel, a little upstream of the nearest point, so that the branch goes forward.
+pub fn join(mut nodes: [f32], count: u64, x: f32, y: f32, need: f32) -> u64 {
+    if count < 2 { return branch(mut nodes, count, 0, x, y, need) }
+    let best = std.f32.INFINITY
+    let (child, share): (u64, f32) = (1, 0.0)
+    for i in 1..count {
+        let (a, b) = (index(nodes[i * VEIN + 2]) * VEIN, i * VEIN)
+        let (wx, wy) = (nodes[b] - nodes[a], nodes[b + 1] - nodes[a + 1])
+        let long = wx * wx + wy * wy
+        let t = if long > 0.0 { std.f32.min(1.0, std.f32.max(0.0, ((x - nodes[a]) * wx + (y - nodes[a + 1]) * wy) / long)) } else { 0.0 }
+        let (dx, dy) = (nodes[a] + wx * t - x, nodes[a + 1] + wy * t - y)
+        let far = dx * dx + dy * dy
+        if far < best {
+            best = far
+            child = i
+            share = t
+        }
+    }
+    if best < NEAR * NEAR { return count }
+    let (stem, b) = (index(nodes[child * VEIN + 2]), child * VEIN)
+    let a = stem * VEIN
+    let (wx, wy) = (nodes[b] - nodes[a], nodes[b + 1] - nodes[a + 1])
+    let long = std.f32.sqrt(wx * wx + wy * wy)
+    let at = share * long - std.f32.sqrt(best) * 0.55
+    if at < NEAR { return branch(mut nodes, count, stem, x, y, need) }
+    if long - at < NEAR { return branch(mut nodes, count, child, x, y, need) }
+    if (count + 2) * VEIN > nodes.len() { return count }
+    node(mut nodes, count, nodes[a] + wx * at / long, nodes[a + 1] + wy * at / long, stem, nodes[b + 3])
+    nodes[b + 2] = count.to_f32()
+    branch(mut nodes, count + 1, count, x, y, need)
+}
+
+/// Joins up to `many` places strewn over a room, the same ones for the same `seed`.
+pub fn strew(mut nodes: [f32], count: u64, many: u64, seed: u64, width: f32, height: f32) -> u64 {
+    let state = seed % 65_521 + 1
+    let made = count
+    for _ in 0..many {
+        state = state * 48_271 % 2_147_483_647
+        let x = (state % 65_536).to_f32() / 65_536.0 * width
+        state = state * 48_271 % 2_147_483_647
+        let y = (state % 65_536).to_f32() / 65_536.0 * height
+        made = join(mut nodes, made, x, y, 1.0)
+    }
+    made
+}
+
+/// Finds the way through every node, and how far each is from the heart.
+pub fn trace(mut nodes: [f32], count: u64) {
+    for i in 0..count { nodes[i * VEIN + 4] = 0.0 }
+    for i in 1..count {
+        let from = index(nodes[i * VEIN + 2]) * VEIN
+        let now = index(nodes[from + 4])
+        if now == 0 || nodes[i * VEIN + 3] > nodes[now * VEIN + 3] { nodes[from + 4] = i.to_f32() }
+    }
+    for i in 0..count {
+        let n = i * VEIN
+        let far: f32 = 0.0
+        let at = i
+        while at != 0 {
+            let up = index(nodes[at * VEIN + 2])
+            let (dx, dy) = (nodes[at * VEIN] - nodes[up * VEIN], nodes[at * VEIN + 1] - nodes[up * VEIN + 1])
+            far += std.f32.sqrt(dx * dx + dy * dy)
+            at = up
+        }
+        nodes[n + 5] = far
+        let (from, next) = (index(nodes[n + 2]) * VEIN, index(nodes[n + 4]))
+        let to = if next == 0 { n } else { next * VEIN }
+        let (x, y) = toward(nodes[to] - nodes[from], nodes[to + 1] - nodes[from + 1])
+        nodes[n + 6] = x
+        nodes[n + 7] = y
+    }
+}
+
+priv fn toward(x: f32, y: f32) -> (f32, f32) {
+    let long = std.f32.sqrt(x * x + y * y)
+    if long < 0.001 { (0.0, 0.0) } else { (x / long, y / long) }
+}
+
+/// Half the width of a vessel for its blood, where `thin` is that of the thinnest.
+pub fn wide(flow: f32, thin: f32) -> f32 { thin * std.f32.pow(std.f32.max(1.0, flow), 1.0 / 3.0) }
+
+/// Draws all vessels as short pieces, in the order of the nodes. Answers how many there are.
+pub fn vessels(nodes: [f32], count: u64, thin: f32, mut out: [f32]) -> u64 {
+    let made: u64 = 0
+    for i in 1..count {
+        let b = i * VEIN
+        let a = index(nodes[b + 2]) * VEIN
+        let (wx, wy) = (nodes[b] - nodes[a], nodes[b + 1] - nodes[a + 1])
+        let long = std.f32.sqrt(wx * wx + wy * wy)
+        if long < 0.01 { continue }
+        let main = index(nodes[a + 4]) == i
+        // The main branch goes straight on, a side branch leaves in its own direction.
+        let own: f32 = if main { 1.0 } else { 0.35 }
+        let (sx, sy) = toward(nodes[a + 6] * own + wx / long * (1.02 - own), nodes[a + 7] * own + wy / long * (1.02 - own))
+        // However much a place takes, the vessel to it ends fine.
+        let next = index(nodes[b + 4])
+        let end = if next == 0 { thin } else if nodes[next * VEIN + 3] <= 0.0 { thin * 1.6 } else { wide(nodes[b + 3], thin) }
+        let start = if main { wide(nodes[a + 3], thin) } else { std.f32.min(wide(nodes[a + 3], thin), end * 1.3) }
+        let parts = (long / PART).to_u32().to_u64() + 1
+        // No vessel is quite straight.
+        let (bend, turn) = (std.f32.min(3.5, long * 0.05), ((i * 37) % 63).to_f32() * 0.1)
+        let (px, py, pr, pf) = (nodes[a], nodes[a + 1], start, nodes[a + 5])
+        for k in 1..=parts {
+            if (made + 1) * VESSEL > out.len() { return made }
+            let t = k.to_f32() / parts.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            let (h1, h2, h3) = (t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2)
+            let sway = bend * std.f32.sin(t * std.f32.PI) * std.f32.sin(t * 5.0 + turn)
+            let x = nodes[a] + wx * h2 + (sx * h1 + nodes[b + 6] * h3) * long - wy / long * sway
+            let y = nodes[a + 1] + wy * h2 + (sy * h1 + nodes[b + 7] * h3) * long + wx / long * sway
+            let r = start + (end - start) * t
+            let far = nodes[a + 5] + long * t
+            let o = made * VESSEL
+            out[o] = px
+            out[o + 1] = py
+            out[o + 2] = pr
+            out[o + 3] = pf
+            out[o + 4] = x
+            out[o + 5] = y
+            out[o + 6] = r
+            out[o + 7] = far
+            px = x
+            py = y
+            pr = r
+            pf = far
+            made += 1
+        }
+    }
+    made
+}
+
+/// The life of a repository as one vessel: the stem is all its stars, every year a branch, every month a twig, and
+/// each is as thick as the stars that went through it. `months` holds the stars of a month and room for the place its
+/// twig ends at (x, y); `first` is which month of its year the first one is, from 0.
+pub fn family(mut nodes: [f32], mut months: [f32], first: u64, width: f32, height: f32, blood: f32) -> u64 {
+    let many = months.len() / 3
+    if many == 0 || first > 11 || nodes.len() < VEIN { return 0 }
+    let (whole, most): (f32, f32) = (0.0, 1.0)
+    for m in 0..many {
+        whole += months[m * 3]
+        most = std.f32.max(most, months[m * 3])
+    }
+    let share = blood / std.f32.max(1.0, whole)
+    let years = (first + many + 11) / 12
+    let (left, middle): (f32, f32) = (14.0, height / 2.0)
+    let step = (width - left * 2.0) / (years.to_f32() + 0.35)
+    let tall = height / 2.0 - 34.0
+    let lean = std.f32.min(step * 0.85, tall * 0.8)
+    let twig = std.f32.min(step * 0.8, tall * 0.34)
+    let long = std.f32.sqrt(lean * lean + tall * tall)
+    let (ox, oy) = (lean / long, tall / long)
+    let count = heart(mut nodes, 0.0, middle)
+    let stem: u64 = 0
+    for y in 0..years {
+        let from = left + y.to_f32() * step
+        let up: f32 = if y % 2 == 0 { -1.0 } else { 1.0 }
+        count = branch(mut nodes, count, stem, from, middle + up * 3.0, 0.0)
+        stem = count - 1
+        let limb = stem
+        for k in 0..12 {
+            let m = y * 12 + k
+            if m < first || m - first >= many { continue }
+            let at = (m - first) * 3
+            let t = 0.14 + 0.86 * (k + 1).to_f32() / 12.0
+            // A branch isn't straight either.
+            let sway = std.f32.sin(k.to_f32() * 0.8 + y.to_f32() * 2.0) * step * 0.035 * t
+            let (x, h) = (from + lean * t + sway, middle + up * tall * t)
+            let size = std.f32.sqrt(months[at] / most)
+            let side: f32 = if k % 2 == 0 { 1.0 } else { -1.0 }
+            let reach = if months[at] > 0.0 { 5.0 + twig * size * (1.0 - 0.45 * t) } else { 0.0 }
+            // A twig leaves to one side and a little ahead.
+            let (tx, ty) = (x + (oy * side * 0.85 + ox * 0.5) * reach, h + (-ox * side * 0.85 + oy * 0.5) * up * reach)
+            months[at + 1] = tx
+            months[at + 2] = ty
+            if months[at] <= 0.0 { continue }
+            count = branch(mut nodes, count, limb, x, h, 0.0)
+            limb = count - 1
+            count = branch(mut nodes, count, limb, tx, ty, months[at] * share)
+            // A good month feeds more around it. These only show that, they carry no stars.
+            for n in 0..(size * 9.0).to_u32().to_u64() {
+                let turn = n.to_f32() * 2.4 + m.to_f32()
+                let far = reach * (0.3 + 0.08 * n.to_f32())
+                count = join(mut nodes, count, tx + std.f32.cos(turn) * far, ty + std.f32.sin(turn) * far, 0.0)
+            }
+        }
+    }
+    count
+}

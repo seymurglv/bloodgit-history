@@ -23,7 +23,7 @@ See the days that made a project, the release beside each jump, and who overtook
 - **Ranks and maps** the repositories it keeps, today or in any month since December 2012, and opens a good random one.
 - **Draws a chart for your own project's page**, as a picture for its README.
 
-The blood is data too: the more stars the last 30 days brought, the more of it drips. You can stir it, pull it and spill it.
+The blood is data too: the more stars the last 30 days brought, the more of it drips, and the vessels under the page beat in the pace of the stars. You can stir the blood, pull it and spill it.
 
 | | |
 |---|---|
@@ -39,7 +39,7 @@ The blood is data too: the more stars the last 30 days brought, the more of it d
 - **the server**, which reads GitHub in the background and answers from memory;
 - **everything that is worked out**: jumps, overtakes, rankings and estimates;
 - **every picture**, down to its own font reader and PNG writer;
-- **the liquid**, a simulation of ink and thick blood that runs in your browser as WebAssembly, and on the server for the pictures.
+- **the liquid**, a simulation of ink, thick blood and branching vessels that runs in your browser as WebAssembly, and on the server for the pictures.
 
 The page around it is plain JavaScript, with no framework and no build step. GitHub doesn't know Blood yet, so its language bar shows only the JavaScript.
 
