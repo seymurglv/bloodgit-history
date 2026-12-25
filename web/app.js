@@ -220,7 +220,7 @@ const calm = () => (reducedMotion() ? 'auto' : 'smooth');
 
 const slip = (name, label, items, on) => html`<div class="slip" role="group" aria-label="${label}" data-slip="${name}">${items.map(([value, text]) => html`<button type="button" value="${value}" aria-pressed="${String(value) === String(on)}">${text}</button>`)}<i aria-hidden="true"></i></div>`;
 /** Whatever can be pressed gives way under the hand at once, and springs back a little too far when it is let go. */
-const PRESSED = '.add, .wide, .put, .shut, .icon, #find, .dock .bar button, .slip button, .chips li, .years button, .small';
+const PRESSED = '.add, .wide, .red, .put, .shut, .icon, #find, .dock .bar button, .slip button, .sets button, .basket button, .chips li, .years button, .small';
 addEventListener('pointerdown', (e) => {
   const thing = e.target.closest?.(PRESSED);
   if (!thing || thing.disabled || e.button || reducedMotion()) return;
@@ -234,6 +234,23 @@ addEventListener('pointerdown', (e) => {
   };
   for (const end of ends) addEventListener(end, up, true);
 }, { passive: true });
+
+/** Tells a button where the pointer came in or left, so that its blood starts and ends there. While it is still on its way it keeps its place. */
+function soak(e) {
+  if (e.pointerType === 'touch') return;
+  const full = e.type === 'pointerout';
+  for (let thing = e.target.closest?.(SOAKED); thing; thing = thing.parentElement.closest(SOAKED)) {
+    if (thing.contains(e.relatedTarget)) return;
+    const level = parseFloat(getComputedStyle(thing).getPropertyValue('--soak'));
+    if (full ? level < 99 : level > 1) continue;
+    const box = thing.getBoundingClientRect();
+    thing.style.setProperty('--at-x', `${(((e.clientX - box.left) / box.width) * 100).toFixed(1)}%`);
+    thing.style.setProperty('--at-y', `${(((e.clientY - box.top) / box.height) * 100).toFixed(1)}%`);
+  }
+}
+const SOAKED = 'button, .icon, .choose, .chips li';
+addEventListener('pointerover', soak, { passive: true });
+addEventListener('pointerout', soak, { passive: true });
 
 /** Wires the slips under `root`: the pressed button gets the mark, `act` gets the name and the value. */
 function onSlip(root, act) {
