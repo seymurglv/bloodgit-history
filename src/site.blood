@@ -12,8 +12,15 @@ pub struct Assets {
     origin: str,
 }
 
-/// The repository the front page opens with.
+/// The repository on the picture of a link to the site.
 priv const FEATURED: str = "oven-sh/bun"
+
+/// The repositories the front page opens with, and a comparison when nobody was named (`browser/src/seek.blood`, `pages.blood`).
+priv const OPENING: [str; 5] = ["react/react", "vuejs/vue", "angular/angular", "sveltejs/svelte", "solidjs/solid"]
+priv const COMPARED: [str; 3] = ["denoland/deno", "sveltejs/svelte", "oven-sh/bun"]
+
+/// Those who race when nobody was named.
+pub const RACERS: [str; 5] = ["react/react", "vuejs/vue", "angular/angular", "sveltejs/svelte", "denoland/deno"]
 
 /// How long a browser or a proxy may keep an answer that changes only when GitHub is read again.
 priv const KEEP: str = "public, max-age=300"
@@ -194,10 +201,10 @@ priv fn page(mut lib: Library, assets: Assets, req: http.Request, matched: u16, 
         image: "/$FEATURED.png",
     }
     match req.route_id() {
-        HOME => if try { lib.get(Repo.parse(FEATURED)?, now)? } is .Ok(at) {
+        HOME => if try { lib.get(Repo.parse(OPENING[0])?, now)? } is .Ok(at) {
             // Its link is about the site, not about the example on the chart.
             let about = page.description.clone()
-            page.show(lib.shelf.entries()[at], FEATURED)
+            page.show(lib.shelf.entries()[at], OPENING[0])
             page.description = about
         },
         TOP => { page.title = "Top repositories · BloodGit History"; page.path = "/top" }
@@ -216,6 +223,7 @@ priv fn page(mut lib: Library, assets: Assets, req: http.Request, matched: u16, 
             page.image = "/${repo.to_str()}.png"
             let at = lib.get(repo, now)?
             page.show(lib.shelf.entries()[at], repo.to_str())
+            page.boot.push(("place/${repo.to_str()}", place_json(lib.shelf.entries(), at)))
             200
         } catch {
             // The page of a repository that is being read is there already; its numbers follow.
@@ -223,7 +231,25 @@ priv fn page(mut lib: Library, assets: Assets, req: http.Request, matched: u16, 
         },
         _ => page.title = "Nothing here · BloodGit History",
     }
-    if req.route_id() == HOME || req.route_id() == TOP { page.boot.push(("top?by=stars", top_json(lib.shelf.entries(), .Stars))) }
+    let entries = lib.shelf.entries()
+    // Every answer the first view needs is one request less, and there when the program starts.
+    if req.route_id() == HOME {
+        page.boot.push(("top?by=gained&days=7", top_json(entries, .Gained { days: 7 })))
+        page.boot.push(("top?by=day", top_json(entries, .Day)))
+        let rising = ranking(entries, .Gained { days: 7 })
+        for i in 0..std.num.min(8, rising.len()) { page.add(lib.shelf, entries[rising[i].at].repo.to_str()) }
+        for name in OPENING[1..5] { page.add(lib.shelf, name) }
+    }
+    if req.route_id() == COMPARE && req.query().len() == 0 { for name in COMPARED { page.add(lib.shelf, name) } }
+    if req.route_id() == TOP {
+        page.boot.push(("top?by=stars", top_json(entries, .Stars)))
+        page.boot.push(("eras?most=10", eras_json(entries, 10)))
+    }
+    if req.route_id() == MAP { page.boot.push(("field", field_json(entries))) }
+    if req.route_id() == RACE && req.query().len() == 0 {
+        let racers = [lib.shelf.find(repo) ?? 0 for repo in repos_of([("repos", std.text.join([n.clone() for n in RACERS], ","))]) ?? [] if lib.shelf.find(repo) is .Some(_)]
+        if racers.len() == RACERS.len() { page.boot.push(("compare?repos=${std.text.join([n.clone() for n in RACERS], ",")}", compare_json(entries, racers))) }
+    }
     http.Response.text(status, assets.template.fill(assets.origin, page)).with_content_type("text/html; charset=utf-8").with_header("Cache-Control", "no-cache")
 }
 
@@ -233,6 +259,10 @@ priv fn Page.show(mut page: Page, e: Entry, name: str) {
     page.description = "${plural(e.history.total(), "star")} in ${plural(e.history.len(), "day")}.$half ${e.description}"
     page.chart = chart([e.history.clone()], e.insight.jumps, Look { area: true })
     page.boot.push(("repo/$name", repo_json(e)))
+}
+/// Puts the numbers of one more repository beside them, if it is there.
+priv fn Page.add(mut page: Page, shelf: Shelf, name: str) {
+    if try { Repo.parse(name)? } is .Ok(repo) && shelf.find(repo) is .Some(at) { page.boot.push(("repo/$name", repo_json(shelf.entries()[at]))) }
 }
 
 priv fn web_file(assets: Assets, req: http.Request) -> http.Response needs { std.sys.Fs } {

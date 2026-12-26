@@ -1,0 +1,1139 @@
+/// The chart one explores: one line is lit, the others stay quiet. Drag to zoom, click a day to hold it, play to
+/// watch it grow.
+namespace browser
+
+priv const LEAST: f64 = 7.0 // days one can zoom in to
+priv const EASE: f64 = 9.0 // how fast every moving number closes in on its goal, per second
+priv const PLAY_SECONDS: f64 = 11.0
+priv const PHONE: f64 = 640.0
+priv const TONES: u64 = 5 // a color for each line, for when it is not the lit one
+priv const PERIODS: [(str, str); 4] = [("all", "All"), ("365", "1y"), ("90", "90d"), ("30", "30d")]
+
+/// Colors come from the stylesheet, so both themes have one source.
+pub struct Ink { ink: str = "", mute: str = "", line: str = "", axis: str = "", panel: str = "", red: str = "", vein: str = "", font: str = "", mono: str = "", tones: Vec<str> = [] }
+pub fn Ink.of(el: El) -> Ink needs { Web } {
+    let css = Web.computed(WORLD, el).keep()
+    Ink { ink: css.token("--ink"), mute: css.token("--mute"), line: css.token("--line"), axis: css.token("--axis"), panel: css.token("--bg"), red: css.token("--red"), vein: css.token("--vein"),
+        font: css.token("--font"), mono: css.token("--mono"), tones: [css.token("--tone-${i + 1}") for i in 0..TONES] }
+}
+priv fn El.token(css: El, name: str) -> str needs { Web } { said(Web.property(css, name)).trim().clone() }
+/// `#rrggbb` as three numbers up to 1.
+pub fn rgb(color: str) -> [f64; 3] {
+    let n = hex(color[1..color.len()])
+    [(n >> 16 & 255).to_f64() / 255.0, (n >> 8 & 255).to_f64() / 255.0, (n & 255).to_f64() / 255.0]
+}
+
+/// The numbers a view of the chart is made of. There are two of these: what is on the screen, and where it is heading.
+@derive(Copy)
+priv struct View {
+    a: f64 = 0.0, b: f64 = 1.0, average: f64 = 1.0,
+    aligned: f64 = 0.0, log: f64 = 0.0, daily: f64 = 0.0,
+    low: f64 = 0.0, high: f64 = 4.0, floor: f64 = 1.0, // of all stars
+    day_high: f64 = 4.0, day_floor: f64 = 0.5, // of stars a day
+}
+
+/// One repository on the chart. `end_x` and `end_y` are where its line ends, if it is `seen`.
+pub struct Line {
+    life: Life, el: El, tone: u64,
+    wanted: bool = true, seen: bool = false, alpha: f64 = 0.0, heat: f64 = 0.0, drawn: f64 = 0.0,
+    from_x: f64 = 0.0, end_x: f64 = 0.0, end_y: f64 = 0.0, label: f64 = -1.0, value: str = "",
+}
+priv struct Tick { key: str, kind: u8, v: f64, text: str, alpha: f64, wanted: bool = true }
+@derive(Copy) priv struct Spark { x: f64, y: f64, vx: f64, vy: f64, size: f64, age: f64 = 0.0, life: f64 }
+priv struct Flag { el: El, jump: Jump, peak: i64 }
+@derive(Copy) priv struct Finger { id: i32, x: f64, y: f64 }
+@derive(Copy) pub struct Frame { phone: bool = false, left: f64 = 0.0, right: f64 = 0.0, top: f64 = 0.0, bottom: f64 = 0.0 }
+
+/// What the page may want to know after an event, and takes away.
+@derive(Copy) pub struct News { view: bool = false, lead: bool = false, play: bool = false, lines: bool = false }
+
+pub struct Chart {
+    on: bool = false, awake: bool = false, last: f64 = 0.0, news: News = News {},
+    host: El = NONE, stage: El = NONE, canvas: El = NONE, map: El = NONE, map_canvas: El = NONE, lens: El = NONE, ends: El = NONE, flags_host: El = NONE,
+    name: El = NONE, what: El = NONE, figure: El = NONE, note: El = NONE, nearer: El = NONE, free: El = NONE, periods: El = NONE, pulse: El = NONE, date: El = NONE, reset: El = NONE, live: El = NONE,
+    /// The lines on the chart are the first `count`; those after them are leaving.
+    lines: Vec<Line> = [], count: u64 = 0, names: Vec<str> = [], overtakes: Vec<Pass> = [], chases: Vec<Pass> = [],
+    aligned: bool = false, log: bool = false, daily: bool = false, lead: str = "", hovered: str = "", fixed: str = "", linked: bool = true,
+    now: View = View {}, goal: View = View {}, started: bool = false, w: f64 = 0.0, h: f64 = 0.0, ratio: f64 = 1.0, aside: f64 = 176.0, alone: f64 = 0.0, box: Frame = Frame {},
+    ink: Ink = Ink {}, ticks: Vec<Tick> = [], sparks: Vec<Spark> = [], flags: Vec<Flag> = [], map_key: str = "", lit: str = "", shown: str = "", said: str = "", figured: str = "", dated: str = "", date_wide: f64 = 90.0,
+    cursor: Option<i64> = .None, pinned: Option<i64> = .None, drip: f64 = 1.0, bang: f64 = -1.0,
+    fingers: Vec<Finger> = [], press: Option<(f64, f64, bool)> = .None, moved: bool = false, brush: Option<(f64, f64)> = .None, pinch: Option<(f64, f64, f64, f64)> = .None,
+    held: Option<(str, f64, f64, f64)> = .None,
+    playing: bool = false, run_a: f64 = 0.0, run_b: f64 = 0.0, run_at: f64 = 0.0, run_told: f64 = 0.0, done: f64 = 0.0, first: str = "", words: str = "", until: f64 = 0.0,
+    /// There is ink under the lit line; it is spilled into jars.
+    inked: bool = false, spilled: bool = false,
+}
+
+pub fn stage_help() -> str needs { Web } { if finger() { "Tap a day to hold it, pinch to zoom" } else { "Drag to zoom, click a day to hold it" } }
+/// The chart's place in the page.
+pub fn chart_html() -> str needs { Web } {
+    let periods = joined([ "<button type='button' value='${p.0}'>${p.1}</button>" for p in PERIODS], "")
+    "<div class='reading'><div><p class='lead-name'></p><p class='what'></p><p class='figure' aria-live='off'></p><p class='note'><span data-note></span><button type='button' class='quiet' data-near data-do='closer' hidden>Closer</button><button type='button' class='quiet' data-free data-do='free' hidden>Let go</button></p></div>
+<div class='slip' role='group' aria-label='Period' data-periods>$periods<i aria-hidden='true'></i></div></div>
+<div class='stage'><canvas tabindex='0' role='img' aria-describedby='stage-help'></canvas><div class='flags'></div><i class='pulse' aria-hidden='true'></i><span class='date' aria-hidden='true' hidden></span></div>
+<div class='ends'></div>
+<div class='map'><canvas aria-hidden='true'></canvas><div class='lens'><button type='button' data-edge='from' aria-label='Start of the period'></button><button type='button' data-edge='to' aria-label='End of the period'></button></div></div>
+<p class='hint'><span id='stage-help'>${stage_help()}</span><button type='button' class='quiet' data-reset data-do='whole' hidden>Show everything</button></p><p class='unseen' role='status'></p>"
+}
+
+/// Finds its parts in `host`. The options are set before, the lines come after.
+pub fn Chart.open(mut c: Chart, host: El) needs { Web } {
+    host.mark("explorer", true)
+    host.html(chart_html())
+    c.on = true
+    c.host = host.keep()
+    c.name = host.one(".lead-name").keep()
+    c.what = host.one(".what").keep()
+    c.figure = host.one(".figure").keep()
+    c.note = host.one("[data-note]").keep()
+    c.nearer = host.one("[data-near]").keep()
+    c.free = host.one("[data-free]").keep()
+    c.periods = host.one("[data-periods]").keep()
+    c.stage = host.one(".stage").keep()
+    c.canvas = host.one(".stage canvas").keep()
+    Web.listen(c.canvas, "wheel", WHEEL, "{\"passive\":false}")
+    c.flags_host = host.one(".flags").keep()
+    c.pulse = host.one(".pulse").keep()
+    c.date = host.one(".date").keep()
+    c.ends = host.one(".ends").keep()
+    c.map = host.one(".map").keep()
+    c.map_canvas = host.one(".map canvas").keep()
+    c.lens = host.one(".lens").keep()
+    c.reset = host.one("[data-reset]").keep()
+    c.live = host.one("[role=status]").keep()
+    c.ink = Ink.of(host)
+}
+
+// What is shown
+
+/// The line in red: the one under the pointer, else the chosen one. While playing, whichever is ahead.
+pub fn Chart.top(c: Chart) -> u64 {
+    for name in [if c.playing { c.first.clone() } else { "" }, c.hovered.clone(), c.lead.clone()] { for i in 0..c.count { if name != "" && c.lines[i].life.repo == name { return i } } }
+    0
+}
+
+priv fn Chart.is_lead(c: Chart, i: u64) -> bool { i < c.count && i == c.top() }
+/// The color of a line at rest, as the stylesheet calls it.
+pub fn Chart.tone(c: Chart, name: str) -> str { for l in c.lines { if l.life.repo == name { return "var(--tone-${l.tone + 1})" } }; "var(--tone-1)" }
+pub fn Chart.name_of(c: Chart, repo: str) -> str { for i in 0..c.count { if c.lines[i].life.repo == repo { return c.names[i].clone() } }; repo.clone() }
+pub fn Chart.repos(c: Chart) -> Vec<str> { [c.lines[i].life.repo.clone() for i in 0..c.count] }
+/// Where a line begins on the axis: its first day, or zero when all start together.
+pub fn Chart.start_of(c: Chart, l: Life) -> f64 { if c.aligned { 0.0 } else { l.from() } }
+pub fn Chart.shift(c: Chart, l: Life) -> f64 { l.from() * (1.0 - c.now.aligned) }
+/// The first and the last day there are.
+pub fn Chart.extent(c: Chart) -> (f64, f64) {
+    if c.count == 0 { return (0.0, 1.0) }
+    (least([c.start_of(c.lines[i].life) for i in 0..c.count]), max(1.0, most([c.start_of(c.lines[i].life) + c.lines[i].life.age() for i in 0..c.count])))
+}
+
+/// Puts these repositories on the chart. A line that was there stays as it is, the others fade in and out.
+pub fn Chart.set_lives(mut c: Chart, move lives: Vec<Life>, move overtakes: Vec<Pass>, move chases: Vec<Pass>) needs { Web } {
+    c.gather()
+    c.stop()
+    c.unpin()
+    let calm = still()
+    let old = std.mem.take(mut c.lines)
+    let taken: Vec<u64> = []
+    for l in old { if [0u8 for x in lives if x.repo == l.life.repo].len() > 0 { taken.push(l.tone) } }
+    for life in move lives {
+        let at = old.find_index { l => l.life.repo == life.repo }
+        if at is .Some(i) {
+            let .Ok(line) = try { old.swap_remove(i)? } else { continue }
+            line.life = move life
+            line.wanted = true
+            c.lines.push(move line)
+        } else {
+            let tone: u64 = 0
+            while tone < TONES - 1 && taken.contains(tone) { tone += 1 } // a line keeps its color as long as it is here
+            taken.push(tone)
+            c.lines.push(Line { life: move life, tone, el: NONE, drawn: if calm { 1.0 } else { 0.0 } })
+        }
+    }
+    c.count = c.lines.len()
+    for line in move old { let gone = move line; gone.wanted = false; gone.el = NONE; c.lines.push(move gone) }
+    let repos = c.repos()
+    c.names = names_of(repos)
+    c.overtakes = move overtakes
+    c.chases = move chases
+    c.hovered = ""
+    if !repos.contains(c.lead) { c.lead = if repos.len() > 0 { repos[0].clone() } else { "" } }
+    c.canvas.set("aria-label", if c.count == 0 { "Empty chart" } else { "Chart of GitHub stars: ${joined([ "${c.lines[i].life.repo}, ${plural(c.lines[i].life.total, "star")}" for i in 0..c.count], "; ")}. Arrow keys move along the days, Enter holds one." })
+    if c.count < 2 { c.aligned = false }
+    c.host.mark("alone", c.count == 1)
+    let (a, b) = c.extent()
+    c.set_view(a, b)
+    if !c.started { c.now = c.goal; c.started = c.count > 0 }
+    c.make_ends()
+    c.make_flags()
+    c.read(true)
+    c.awake = true
+    c.news.lines = true
+}
+
+/// Counts days instead of all stars, lines them up by their first day, or bends the scale.
+pub fn Chart.set(mut c: Chart, what: str, value: str) needs { Web } {
+    c.gather()
+    c.stop()
+    c.unpin()
+    if what == "mode" { c.daily = value == "daily" }
+    if what == "scale" { c.log = value == "log" }
+    if what == "align" && c.aligned != (value == "start") {
+        c.aligned = value == "start"
+        let (a, b) = c.extent()
+        c.set_view(a, b)
+    }
+    c.aim()
+    c.read(true)
+    c.tell()
+}
+
+/// Lights a repository and leaves it lit.
+pub fn Chart.light(mut c: Chart, name: str) needs { Web } {
+    c.lead = name.clone()
+    c.hovered = ""
+    c.make_flags()
+    c.read(true)
+    c.tell()
+}
+priv fn Chart.tell(mut c: Chart) { c.news.view = true; c.awake = true }
+/// The days on the screen, or nothing where that is all of them.
+pub fn Chart.span(c: Chart) -> Option<(i64, i64)> {
+    let (a, b) = c.extent()
+    if c.goal.a <= a && c.goal.b >= b { .None } else { .Some((std.f64.round(c.goal.a).to_i64(), std.f64.round(c.goal.b).to_i64())) }
+}
+
+/// Moves the view to a period.
+pub fn Chart.fly(mut c: Chart, from: f64, to: f64) needs { Web } {
+    c.gather()
+    c.stop()
+    c.set_view(from, to)
+    c.read(true)
+    c.tell()
+}
+pub fn Chart.fly_all(mut c: Chart) needs { Web } { let (a, b) = c.extent(); c.fly(a, b) }
+
+pub fn Chart.set_view(mut c: Chart, from: f64, to: f64) needs { Web } {
+    let (first, last) = c.extent()
+    let span = clamp(to - from, min(LEAST, last - first), last - first)
+    c.goal.a = clamp(from, first, last - span)
+    c.goal.b = c.goal.a + span
+    c.aim()
+    // Which period that is, if it is one of the four.
+    let whole = span >= last - first - 0.5
+    let range = if whole { "all" } else if std.f64.abs(c.goal.b - last) < 1.0 { fix(span, 0) } else { "" }
+    let some: u64 = 0
+    for button in c.periods.all("button") {
+        let days = button.value()
+        let there = days == "all" || number(days) < last - first
+        button.flag("hidden", !there)
+        button.set("aria-pressed", "${days == range}")
+        if there { some += 1 }
+    }
+    c.periods.flag("hidden", some < 2)
+    glide(c.periods)
+    c.reset.flag("hidden", whole)
+    c.host.mark("zoomed", !whole && !c.playing)
+}
+
+/// Works out where every number should end up for the view that is wanted.
+priv fn Chart.aim(mut c: Chart) {
+    let g = c.goal
+    let span = g.b - g.a
+    let fine = span / (if c.w > 0.0 { c.w } else { 900.0 }) * 2.2
+    g.average = if fine <= 1.0 { 1.0 } else if fine <= 7.0 { 7.0 } else if fine <= 30.0 { 30.0 } else { 90.0 }
+    g.aligned = if c.aligned { 1.0 } else { 0.0 }
+    g.log = if c.log { 1.0 } else { 0.0 }
+    g.daily = if c.daily { 1.0 } else { 0.0 }
+    let (low, high, slow, fast): (f64, f64, f64, f64) = (std.f64.INFINITY, 0.0, std.f64.INFINITY, 0.0)
+    for i in 0..c.count {
+        let start = c.start_of(c.lines[i].life)
+        for step in 0..421 {
+            let day = g.a + span * step.to_f64() / 420.0 - start
+            if day < 0.0 || day > c.lines[i].life.age() + 0.01 { continue }
+            let (sum, pace) = (c.lines[i].life.at(day), c.lines[i].life.pace(day, g.average))
+            low = min(low, sum)
+            high = max(high, sum)
+            slow = min(slow, pace)
+            fast = max(fast, pace)
+        }
+    }
+    if low == std.f64.INFINITY { low = 0.0; slow = 0.0 }
+    // Close up, a big total would be a flat line. The axis then begins above zero, as its numbers say.
+    let flat = low > high * 0.55
+    let spare = (high - low) * 0.12
+    g.low = if flat { low - spare } else { 0.0 }
+    g.high = max(4.0, if flat { high + spare } else { high * 1.07 })
+    g.day_high = max(4.0, fast * 1.07)
+    g.floor = max(1.0, if flat { g.low } else { min(low, high / 1000.0) })
+    g.day_floor = max(0.5, min(slow, fast / 300.0))
+    c.goal = g
+}
+
+// Moving
+
+/// Moves a number a part of the way. Says whether it is still on its way.
+pub fn approach(mut x: f64, to: f64, part: f64, enough: f64) -> bool {
+    let left = to - x
+    if std.f64.abs(left) <= enough { x = to; return false }
+    x += left * part
+    true
+}
+
+/// One step of everything that moves.
+pub fn Chart.tick(mut c: Chart, seconds: f64) needs { Web } {
+    c.awake = c.playing
+    if c.playing { c.advance(seconds) }
+    let calm = still()
+    let near = if calm { 1.0 } else { 1.0 - std.f64.exp(-seconds * EASE) }
+    let (n, g) = (c.now, c.goal)
+    let busy: Vec<bool> = [approach(mut n.a, g.a, near, 0.02), approach(mut n.b, g.b, near, 0.02), approach(mut n.average, g.average, near, 0.05), approach(mut n.aligned, g.aligned, near, 0.001),
+        approach(mut n.log, g.log, near, 0.002), approach(mut n.daily, g.daily, near, 0.002), approach(mut n.low, g.low, near, std.f64.abs(g.low) * 0.0005), approach(mut n.high, g.high, near, g.high * 0.0005),
+        approach(mut n.floor, g.floor, near, g.floor * 0.0005), approach(mut n.day_high, g.day_high, near, g.day_high * 0.0005), approach(mut n.day_floor, g.day_floor, near, g.day_floor * 0.0005)]
+    c.now = n
+    let top = c.top()
+    for i in 0..c.lines.len() {
+        let wanted = c.lines[i].wanted
+        busy.push(approach(mut c.lines[i].alpha, if wanted { 1.0 } else { 0.0 }, near, 0.01))
+        busy.push(approach(mut c.lines[i].heat, if wanted && i == top { 1.0 } else { 0.0 }, near, 0.01))
+        if c.lines[i].drawn < 1.0 { c.lines[i].drawn = min(1.0, c.lines[i].drawn + seconds / 0.9); busy.push(true) }
+    }
+    c.lines.retain { l => l.wanted || l.alpha > 0.01 }
+    if c.pinned is .Some(day) {
+        if c.drip < 1.0 {
+            c.drip = min(1.0, c.drip + seconds / 0.55)
+            busy.push(true)
+            if c.drip == 1.0 { c.spill(c.x_of(day.to_f64() + 0.5), c.box.bottom, 12.0, 0.6) }
+        }
+        if c.bang >= 0.0 { // after a flight the line is somewhere else, so the drops wait for it
+            c.bang -= seconds
+            busy.push(true)
+            if c.bang < 0.0 && c.count > 0 {
+                let own = day - std.f64.round(c.shift(c.lines[top].life)).to_i64()
+                if c.spot(top, day) is .Some(y) { c.spill(c.x_of(day.to_f64() + 0.5), y, c.lines[top].life.daily[own.to_u64()], 1.0) }
+            }
+        }
+    }
+    for s in mut c.sparks { s.age += seconds; s.vy += 620.0 * seconds; s.x += s.vx * seconds; s.y += s.vy * seconds }
+    c.sparks.retain { s => s.age < s.life }
+    busy.push(c.sparks.len() > 0)
+    busy.push(c.paint(near))
+    if busy.contains(true) { c.awake = true }
+}
+
+/// Takes the size of its place.
+pub fn Chart.measure(mut c: Chart) needs { Web } {
+    let (w, h, ratio) = (Web.client_width(c.stage), Web.client_height(c.stage), min(3.0, max(1.0, Web.pixel_ratio(WORLD))))
+    if w == 0.0 || w == c.w && h == c.h && ratio == c.ratio { return }
+    c.w = w
+    c.h = h
+    c.ratio = ratio
+    c.host.mark("slim", w < PHONE)
+    for canvas in [c.canvas, c.map_canvas] {
+        Web.set_width(canvas, std.f64.round(Web.client_width(canvas) * ratio))
+        Web.set_height(canvas, std.f64.round(Web.client_height(canvas) * ratio))
+    }
+    c.map_key = ""
+    c.aim()
+    glide(c.periods)
+    let _ = c.paint(1.0)
+    c.awake = true
+}
+/// After the theme changed.
+pub fn Chart.recolor(mut c: Chart) needs { Web } { c.ink = Ink.of(c.host); c.map_key = ""; c.awake = true }
+
+// Places
+
+pub fn frame_of(w: f64, h: f64, aside: f64) -> Frame {
+    let phone = w < PHONE
+    Frame { phone, left: if phone { 36.0 } else { 44.0 }, right: w - (if phone { 10.0 } else { aside }), top: 14.0, bottom: h - 30.0 }
+}
+pub fn Chart.x_of(c: Chart, day: f64) -> f64 { c.box.left + (day - c.now.a) / (c.now.b - c.now.a) * (c.box.right - c.box.left) }
+pub fn Chart.day_of(c: Chart, x: f64) -> f64 { c.now.a + (x - c.box.left) / (c.box.right - c.box.left) * (c.now.b - c.now.a) }
+priv fn Chart.level(c: Chart, v: f64, low: f64, high: f64, floor: f64) -> f64 {
+    let part = (v - low) / (if high != low { high - low } else { 1.0 })
+    if c.now.log > 0.0 {
+        let whole = std.f64.ln(high) - std.f64.ln(floor)
+        part = mix(part, (std.f64.ln(max(v, floor)) - std.f64.ln(floor)) / (if whole != 0.0 { whole } else { 1.0 }), c.now.log)
+    }
+    c.box.bottom - part * (c.box.bottom - c.box.top)
+}
+priv fn Chart.y_of_all(c: Chart, v: f64) -> f64 { c.level(v, c.now.low, c.now.high, c.now.floor) }
+pub fn Chart.y_of_day(c: Chart, v: f64) -> f64 { c.level(v, 0.0, c.now.day_high, c.now.day_floor) }
+/// How high the line of a repository is on a day of its life.
+pub fn Chart.y_of(c: Chart, l: Life, day: f64) -> f64 {
+    let daily = c.now.daily
+    mix(if daily < 1.0 { c.y_of_all(l.at(day)) } else { 0.0 }, if daily > 0.0 { c.y_of_day(l.pace(day, c.now.average)) } else { 0.0 }, daily)
+}
+/// The same on a day of the axis, or nothing outside its life.
+priv fn Chart.spot(c: Chart, i: u64, day: i64) -> Option<f64> {
+    let own = day.to_f64() - std.f64.round(c.shift(c.lines[i].life))
+    if own < 0.0 || own >= c.lines[i].life.age() { .None } else { .Some(c.y_of(c.lines[i].life, own + 0.5)) }
+}
+/// The day one looks at.
+priv fn Chart.day(c: Chart) -> Option<i64> { if c.brush is .Some(_) { .None } else if c.pinned is .Some(d) { .Some(d) } else { c.cursor } }
+
+// Drawing
+
+priv fn Chart.paint(mut c: Chart, near: f64) -> bool needs { Web } {
+    if c.w == 0.0 { return false }
+    let p = Web.context(c.canvas, "2d", "{}")
+    Web.transform(p, c.ratio, 0.0, 0.0, c.ratio, 0.0, 0.0)
+    Web.clear_rect(p, 0.0, 0.0, c.w, c.h)
+    c.box = frame_of(c.w, c.h, c.aside)
+    let moving = c.draw_axes(p, near)
+    c.draw_lines(p)
+    c.draw_brush(p)
+    c.draw_cursor(p)
+    c.draw_sparks(p)
+    if c.place_ends(near) { moving = true }
+    c.place_flags()
+    c.place_date()
+    c.paint_map()
+    moving
+}
+
+/// Round numbers for an axis from `low` to `high`.
+priv fn round_steps(low: f64, high: f64, count: f64) -> Vec<f64> {
+    let rough = if high > low { (high - low) / count } else { 1.0 }
+    let power = std.f64.pow(10.0, std.f64.floor(std.f64.log10(rough)))
+    let step = 10.0 * power
+    for m in [5.0f64, 2.5, 2.0, 1.0] { if m * power >= rough { step = m * power } }
+    step = max(1.0, step)
+    let steps: Vec<f64> = []
+    let v = std.f64.ceil(low / step) * step
+    while v <= high + step * 0.001 { steps.push(v); v += step }
+    steps
+}
+/// Places for dates on the axis: whole days, months or years, whichever leaves room for the words.
+priv fn date_ticks(from: f64, to: f64, count: f64) -> Vec<(f64, str)> {
+    let span = to - from
+    let ticks: Vec<(f64, str)> = []
+    if span / count < 16.0 {
+        let step = 14.0
+        for s in [7.0f64, 2.0, 1.0] { if span / s <= count { step = s } }
+        let day = std.f64.ceil(from / step) * step
+        while day <= to { ticks.push((day, day_short(day.to_i64()))); day += step }
+        return ticks
+    }
+    let step: i64 = 120
+    for m in [60i64, 24, 12, 6, 3, 2, 1] { if span / (m.to_f64() * 30.4) <= count { step = m } }
+    let d = bloodgit.date_of(from.to_i64())
+    let month = (d.year.to_i64() * 12 + d.month.to_i64() - 1 + step - 1) / step * step
+    loop {
+        let day = day_in(month / 12, month % 12).to_f64()
+        if day > to { return ticks }
+        if day >= from { ticks.push((day, if month % 12 == 0 { "${month / 12}" } else if step >= 12 { "" } else { month_long(day.to_i64())[0..3].clone() })) }
+        month += step
+    }
+}
+
+pub fn Chart.draw_axes(mut c: Chart, p: El, near: f64) -> bool needs { Web } {
+    let (g, box) = (c.goal, c.box)
+    let daily = g.daily > 0.0
+    let (kind, low, high): (u8, f64, f64) = if daily { ('d', 0.0, g.day_high) } else { ('t', g.low, g.high) }
+    let wanted: Vec<(u8, f64, str)> = []
+    let steps = round_steps(low, high, if box.phone { 4.0 } else { 5.0 })
+    if g.log > 0.0 {
+        let floor = if daily { g.day_floor } else { g.floor }
+        let bent: Vec<f64> = []
+        let power = std.f64.pow(10.0, std.f64.floor(std.f64.log10(floor)))
+        while power <= high { for m in [1.0f64, 2.0, 5.0] { if (m == 1.0 || high / floor < 60.0) && power * m >= floor && power * m <= high { bent.push(power * m) } }; power *= 10.0 }
+        steps = if bent.len() > 1 { bent } else { round_steps(floor, high, 4.0) }
+    }
+    let fine = g.log == 0.0 && steps.len() > 1 && short(steps[0]) == short(steps[1])
+    for v in steps { wanted.push((kind, v, if fine { num(v) } else { short(v) })) }
+    let count = max(2.0, std.f64.floor((box.right - box.left) / (if box.phone { 62.0 } else { 84.0 })))
+    if g.aligned > 0.0 {
+        for v in round_steps(g.a, g.b, count) { wanted.push(('x', v, if v > 0.0 && g.b > 900.0 && std.f64.rem_euclid(v, 365.0) == 0.0 { plural(v / 365.0, "year") } else { "day ${num(max(v, 1.0))}" })) }
+    } else { for t in date_ticks(g.a, g.b, count) { wanted.push(('x', t.0, t.1.clone())) } }
+
+    let first = c.ticks.is_empty() || still()
+    for t in mut c.ticks { t.wanted = false }
+    for w in wanted {
+        let key = "${w.0}${w.1}${w.2}"
+        if c.ticks.find_index({ t => t.key == key }) is .Some(i) { c.ticks[i].wanted = true } else { c.ticks.push(Tick { key: move key, kind: w.0, v: w.1, text: w.2.clone(), alpha: if first { 1.0 } else { 0.0 } }) }
+    }
+    let moving = c.now.a != g.a
+    for t in mut c.ticks { if approach(mut t.alpha, if t.wanted { 1.0 } else { 0.0 }, near, 0.02) { moving = true } }
+    c.ticks.retain { t => t.alpha > 0.0 }
+    Web.set_font(p, "400 11px ${c.ink.mono}")
+    Web.set_baseline(p, "middle")
+    Web.set_line(p, 1.0)
+    Web.set_fill(p, c.ink.mute)
+    let day = c.day()
+    for t in c.ticks {
+        Web.set_alpha(p, t.alpha)
+        if t.kind == 'x' {
+            let x = c.x_of(t.v)
+            if x < box.left - 1.0 || x > box.right + 1.0 { continue }
+            let half = Web.width(Web.measure(p, t.text)) / 2.0
+            let at = clamp(x, box.left + half - 8.0, max(box.right - half, box.left + half))
+            if day is .Some(d) && std.f64.abs(at - c.x_of(d.to_f64() + 0.5)) < half + c.date_wide / 2.0 + 6.0 { continue } // the chosen date stands there
+            Web.set_align(p, "center")
+            Web.fill_text(p, t.text, at, box.bottom + 17.0)
+            continue
+        }
+        let y = std.f64.round(if t.kind == 'd' { c.y_of_day(t.v) } else { c.y_of_all(t.v) }) + 0.5
+        if y < box.top - 12.0 || y > box.bottom + 2.0 { continue }
+        if t.v == 0.0 { Web.set_stroke(p, c.ink.line); stroke_line(p, box.left, y, box.right, y) }
+        Web.set_align(p, "right")
+        Web.fill_text(p, t.text, box.left - 9.0, y)
+    }
+    Web.set_alpha(p, 1.0)
+    moving
+}
+/// The lines that are seen, by where they end, from the top down.
+pub fn Chart.falling(c: Chart) -> Vec<u64> { [i for i in ranked([-l.end_y for l in c.lines]) if i < c.count && c.lines[i].seen] }
+pub fn stroke_line(p: El, a: f64, b: f64, x: f64, y: f64) needs { Web } { Web.begin(p); Web.move_to(p, a, b); Web.line_to(p, x, y); Web.stroke(p) }
+pub fn dot(p: El, x: f64, y: f64, r: f64, color: str) needs { Web } { Web.begin(p); Web.arc(p, x, y, r, 0.0, 7.0); Web.set_fill(p, color); Web.fill(p) }
+
+/// Makes a line, or the part of it between two days of the axis, the path to draw. Answers where it begins and ends.
+priv fn Chart.trace(c: Chart, p: El, l: Life, from: f64, to: f64) -> Option<(f64, f64, f64)> needs { Web } {
+    let shift = c.shift(l)
+    let head = if c.playing { c.run_at } else { std.f64.INFINITY } // the lines go no further while they are played
+    let start = max(c.box.left - 2.0, c.x_of(max(from, shift)))
+    let end = min(c.box.right + 1.0, c.x_of(min(min(to, shift + l.age()), head)))
+    if end <= start { return .None }
+    Web.begin(p)
+    let (x, y): (f64, f64) = (start, 0.0)
+    loop {
+        y = c.y_of(l, c.day_of(x) - shift)
+        if x == start { Web.move_to(p, x, y) } else { Web.line_to(p, x, y) }
+        if x >= end { return .Some((start, end, y)) }
+        x = min(end, x + 1.5)
+    }
+}
+
+pub fn Chart.draw_lines(mut c: Chart, p: El) needs { Web } {
+    let box = c.box
+    Web.save(p)
+    Web.begin(p)
+    Web.rect_path(p, box.left - 1.0, 0.0, box.right - box.left + 8.0, box.bottom + 1.0)
+    Web.clip(p)
+    Web.set_join(p, "round")
+    Web.set_cap(p, "round")
+    let order = ranked([-l.heat for l in c.lines])
+    for i in order {
+        let (alpha, heat) = (c.lines[i].alpha, c.lines[i].heat)
+        Web.save(p)
+        if c.lines[i].drawn < 1.0 { // a new line runs in from the left
+            Web.begin(p)
+            Web.rect_path(p, box.left - 4.0, 0.0, (box.right - box.left + 16.0) * (1.0 - std.f64.pow(1.0 - c.lines[i].drawn, 3.0)), c.h)
+            Web.clip(p)
+        }
+        let end = c.trace(p, c.lines[i].life, -std.f64.INFINITY, std.f64.INFINITY)
+        c.lines[i].seen = end is .Some(_)
+        if end is .Some(e) {
+            c.lines[i].from_x = e.0
+            c.lines[i].end_x = e.1
+            c.lines[i].end_y = e.2
+            let strokes: [(f64, str, f64); 3] = [(alpha * (1.0 - heat) * 0.6, c.ink.panel.clone(), 5.0), (alpha * (1.0 - heat), c.ink.tones[c.lines[i].tone].clone(), 1.75), (alpha * heat, c.ink.red.clone(), 2.25)]
+            for s in strokes { if s.0 > 0.0 { Web.set_alpha(p, s.0); Web.set_stroke(p, s.1); Web.set_line(p, s.2); Web.stroke(p) } } // the first is an edge that parts it from the ink
+            if heat > 0.0 {
+                if !c.inked { c.draw_shade(p, i) }
+                if c.now.daily < 1.0 && c.now.b - c.now.a > 40.0 { // the days that made it stand out
+                    Web.set_alpha(p, alpha * heat * (1.0 - c.now.daily))
+                    Web.set_line(p, 6.0)
+                    let to_axis = c.shift(c.lines[i].life) - c.lines[i].life.from()
+                    for jump in c.lines[i].life.jumps { if c.trace(p, c.lines[i].life, to_axis + jump.from.to_f64(), to_axis + jump.to.to_f64() + 1.0) is .Some(_) { Web.stroke(p) } }
+                }
+            }
+        }
+        Web.restore(p)
+    }
+    Web.restore(p)
+    // Where history goes on outside the view, the lines come out of nothing and go back to it.
+    let (first, last) = c.extent()
+    Web.save(p)
+    Web.set_blend(p, "destination-out")
+    if c.now.a > first + 0.5 { fade(p, box.left, 56.0, box.bottom) }
+    if c.now.b < last - 0.5 && !c.playing { fade(p, box.right, -56.0, box.bottom) }
+    Web.restore(p)
+}
+priv fn fade(p: El, at: f64, wide: f64, bottom: f64) needs { Web } {
+    let shade = Web.linear(p, at, 0.0, at + wide, 0.0)
+    Web.stop(shade, 0.0, "rgb(0 0 0 / 1)")
+    Web.stop(shade, 1.0, "rgb(0 0 0 / 0)")
+    Web.set_fill_with(p, shade)
+    Web.fill_rect(p, if wide > 0.0 { at - 1.0 } else { at + wide }, 0.0, 57.0, bottom - 1.0)
+}
+/// Under the lit line, where there is no ink: a shade that fades towards the floor.
+pub fn Chart.draw_shade(c: Chart, p: El, i: u64) needs { Web } {
+    Web.save(p)
+    let _ = c.trace(p, c.lines[i].life, -std.f64.INFINITY, std.f64.INFINITY)
+    Web.line_to(p, c.lines[i].end_x, c.box.bottom)
+    Web.line_to(p, c.lines[i].from_x, c.box.bottom)
+    Web.close_path(p)
+    let shade = Web.linear(p, 0.0, c.box.top, 0.0, c.box.bottom)
+    Web.stop(shade, 0.0, "${c.ink.red}75")
+    Web.stop(shade, 1.0, "${c.ink.red}00")
+    Web.set_fill_with(p, shade)
+    Web.set_alpha(p, c.lines[i].alpha * c.lines[i].heat)
+    Web.fill(p)
+    Web.restore(p)
+}
+
+pub fn Chart.draw_brush(c: Chart, p: El) needs { Web } {
+    let .Some(b) = c.brush else { return }
+    let (from, to) = (clamp(c.x_of(min(b.0, b.1)), c.box.left, c.box.right), clamp(c.x_of(max(b.0, b.1)), c.box.left, c.box.right))
+    Web.save(p)
+    Web.set_blend(p, "destination-out") // what is left out steps back
+    Web.set_alpha(p, 0.72)
+    Web.fill_rect(p, c.box.left - 2.0, 0.0, from - c.box.left + 2.0, c.box.bottom + 1.0)
+    Web.fill_rect(p, to, 0.0, c.box.right - to + 9.0, c.box.bottom + 1.0)
+    Web.restore(p)
+    Web.set_fill(p, c.ink.mute)
+    for x in [from, to] { Web.fill_rect(p, x - 0.5, c.box.top, 1.0, c.box.bottom - c.box.top) }
+}
+
+pub fn Chart.draw_cursor(c: Chart, p: El) needs { Web } {
+    let top = c.top()
+    let .Some(day) = c.day() else { c.draw_level(p); return }
+    if c.count == 0 { return }
+    let x = c.x_of(day.to_f64() + 0.5)
+    if x < c.box.left - 1.0 || x > c.box.right + 1.0 { return }
+    Web.set_line(p, 1.0)
+    Web.set_stroke(p, c.ink.axis)
+    stroke_line(p, std.f64.round(x) + 0.5, c.box.top, std.f64.round(x) + 0.5, c.box.bottom)
+    let held = c.pinned is .Some(_)
+    if held && c.spot(top, day) is .Some(y) { // a drop runs from the line down to the date
+        let tip = mix(y, c.box.bottom, c.drip * c.drip)
+        Web.set_fill(p, c.ink.red)
+        Web.begin(p)
+        Web.move_to(p, x - 2.2, y)
+        Web.bend_to(p, x - 0.9, mix(y, tip, 0.5), x - 1.1, tip)
+        Web.line_to(p, x + 1.1, tip)
+        Web.bend_to(p, x + 0.9, mix(y, tip, 0.5), x + 2.2, y)
+        Web.fill(p)
+        if c.drip < 1.0 { Web.begin(p); Web.ellipse(p, x, tip, 3.4, 4.6, 0.0, 0.0, 7.0); Web.fill(p) }
+    }
+    for i in 0..c.count {
+        let .Some(y) = c.spot(i, day) else { continue }
+        let size = if i != top { 3.0 } else if held { 5.0 } else { 4.0 }
+        dot(p, x, y, size + 2.5, c.ink.panel)
+        dot(p, x, y, size, if i == top { c.ink.red } else { c.ink.tones[c.lines[i].tone] })
+    }
+}
+/// At rest, a dashed line holds the level the lit repository is on.
+pub fn Chart.draw_level(c: Chart, p: El) needs { Web } {
+    let top = c.top()
+    if c.count == 0 || c.brush is .Some(_) || !c.lines[top].seen || c.lines[top].drawn < 1.0 { return }
+    Web.save(p)
+    Web.set_alpha(p, 0.5 * c.lines[top].heat * c.lines[top].alpha)
+    Web.set_stroke(p, c.ink.red)
+    Web.set_line(p, 1.0)
+    Web.dash(p, "[2,5]")
+    let y = std.f64.round(c.lines[top].end_y) + 0.5
+    stroke_line(p, c.box.left, y, c.lines[top].end_x, y)
+    Web.restore(p)
+}
+
+pub fn Chart.draw_sparks(c: Chart, p: El) needs { Web } {
+    Web.set_fill(p, c.ink.red)
+    for s in c.sparks {
+        Web.set_alpha(p, min(1.0, (1.0 - s.age / s.life) * 2.0))
+        Web.begin(p)
+        Web.ellipse(p, s.x, s.y, s.size * (1.0 + std.f64.hypot(s.vx, s.vy) / 700.0), s.size, std.f64.atan2(s.vy, s.vx), 0.0, 7.0)
+        Web.fill(p)
+    }
+    Web.set_alpha(p, 1.0)
+}
+/// Drops fly up: the better the day, the more of them.
+priv fn Chart.spill(mut c: Chart, x: f64, y: f64, stars: f64, force: f64) needs { Web } {
+    if still() { return }
+    for _ in 0..std.f64.round(3.0 + 7.0 * std.f64.log10(1.0 + stars)).to_u64() {
+        let (angle, speed) = (any(-1.35, 1.35) - 1.5708, any(60.0, 270.0) * force)
+        c.sparks.push(Spark { x, y, vx: std.f64.cos(angle) * speed, vy: std.f64.sin(angle) * speed, size: 0.8 + std.f64.pow(any(0.0, 1.0), 2.0) * 3.0, life: any(0.45, 0.95) })
+    }
+    c.awake = true
+}
+
+// The names at the end of the lines. They are buttons: a click lights the line.
+
+priv fn Chart.make_ends(mut c: Chart) needs { Web } {
+    c.ends.html("")
+    for i in 0..c.count {
+        let repo = esc(c.lines[i].life.repo)
+        let el = c.ends.add("span", "end").keep()
+        el.set("data-end", repo)
+        el.html("<button type='button' title='$repo' style='--tone:${c.tone(repo)}'><i aria-hidden='true'></i><span>${esc(c.names[i])}</span><b></b></button>${when(!like(repo, c.fixed), "<button type='button' class='off' data-do='drop $repo' aria-label='Remove $repo'>×</button>")}")
+        c.lines[i].el = el
+        c.lines[i].value = ""
+    }
+    c.ends.flag("hidden", c.count == 0)
+    c.aside = 176.0
+    c.alone = 0.0
+}
+
+priv fn Chart.place_ends(mut c: Chart, near: f64) -> bool needs { Web } {
+    let (top, box, moving) = (c.top(), c.box, false)
+    if c.count > 0 && c.lines[top].life.repo != c.lit { c.lit = c.lines[top].life.repo.clone(); c.news.lead = true }
+    for i in 0..c.count {
+        let (el, text) = (c.lines[i].el, c.value_of(i))
+        el.mark("lit", i == top)
+        el.css("opacity", if box.phone { "" } else if c.lines[i].seen && c.lines[i].drawn > 0.6 { "1" } else { "0" })
+        if text != c.lines[i].value { el.one("b").text(text); c.lines[i].value = move text }
+    }
+    if c.count == 1 && !box.phone { // a line alone needs only the room of its own name, at its longest
+        c.alone = clamp(Web.offset_width(c.lines[0].el) + 30.0, max(c.alone, 60.0), 176.0)
+        if c.alone != c.aside { c.aside = c.alone; moving = true }
+    }
+    let resting = c.count > 0 && c.brush is .None && c.lines[top].seen && c.lines[top].drawn >= 1.0
+    c.pulse.mark("on", resting)
+    if resting { c.pulse.go(c.lines[top].end_x, c.lines[top].end_y) }
+    if box.phone { for i in 0..c.count { c.lines[i].el.css("transform", "") }; return false }
+    let order = c.falling()
+    let ys = [c.lines[i].end_y for i in order]
+    for k in 1..ys.len() { ys[k] = max(ys[k], ys[k - 1] + 24.0) }
+    let floor = box.bottom - 8.0
+    for back in 0..ys.len() { let k = ys.len() - 1 - back; ys[k] = min(ys[k], floor); floor = ys[k] - 24.0 }
+    let under = Web.offset_top(c.stage)
+    for k in 0..ys.len() {
+        let i = order[k]
+        if c.lines[i].label < 0.0 || c.playing { c.lines[i].label = ys[k] }
+        if approach(mut c.lines[i].label, ys[k], min(1.0, near * 1.4), 0.3) { moving = true }
+        c.lines[i].el.go(min(c.lines[i].end_x, box.right) + 16.0, c.lines[i].label + under - 14.0)
+    }
+    moving
+}
+
+/// What a repository has at the place one looks at.
+pub fn Chart.value_of(c: Chart, i: u64) -> str {
+    let l: view Life = c.lines[i].life
+    let start = c.start_of(l)
+    if c.brush is .Some(b) { return "+${num(l.at(std.f64.floor(max(b.0, b.1)) + 1.0 - start) - l.at(std.f64.floor(min(b.0, b.1)) - start))}" }
+    if c.day() is .Some(day) {
+        let own = day.to_f64() - start
+        if own < 0.0 || own >= l.age() { return "" }
+        return if c.daily { "+${num(l.daily[own.to_u64()])}" } else { num(l.sums[own.to_u64()]) }
+    }
+    let at = min(if c.playing { c.run_at } else { c.goal.b }, start + l.age()) - start
+    if at < 0.0 { "" } else if c.daily { "${short(std.f64.round(l.pace(at, c.goal.average) * 10.0) / 10.0)}/day" } else { num(l.at(at)) }
+}
+
+// The big number
+
+/// Says what the lit repository has here. `slow` lets the digits roll; under the pointer they just change.
+priv fn Chart.read(mut c: Chart, slow: bool) needs { Web } {
+    c.free.flag("hidden", c.pinned is .None)
+    c.nearer.flag("hidden", c.pinned is .None || c.goal.b - c.goal.a < 40.0)
+    if c.count == 0 {
+        c.name.text("Nothing on the chart")
+        c.what.text("")
+        c.shown = ""
+        c.say("0", "Add a repository to begin.", false)
+        return
+    }
+    let l: view Life = c.lines[c.top()].life
+    if c.shown != l.repo {
+        let (owner, short) = halves(esc(l.repo))
+        c.name.html(if c.linked { "<a href='/$owner/$short'>$owner/<b>$short</b><span class='deeper'>All its numbers</span></a>" } else { "$owner/<b>$short</b>" })
+        c.what.text(joined([t.clone() for t in [l.language.clone(), l.description.clone()] if t != ""], " · "))
+        c.shown = l.repo.clone()
+    }
+    let start = c.start_of(l)
+    if c.brush is .Some(b) {
+        let (from, to) = (std.f64.floor(min(b.0, b.1)), std.f64.floor(max(b.0, b.1)))
+        c.say(c.value_of(c.top()), "${c.days(from, to)}, ${plural(to - from + 1.0, "day")}", slow)
+        return
+    }
+    if c.day() is .Some(day) {
+        let own = day.to_f64() - start
+        let held = c.pinned is .Some(_)
+        let when = if c.aligned { "Day ${num(day.to_f64() + 1.0)}" } else if held && c.w >= PHONE { day_full(day) } else { day_long(day) }
+        if own < 0.0 || own >= l.age() { c.say("0", "$when, before its first star", slow); return }
+        let words = "+${num(l.daily[own.to_u64()])} on ${if c.aligned { "day ${num(day.to_f64() + 1.0)}" } else { when }}"
+        if held || c.count == 1 { words.push(about(l, own.to_u64())) }
+        c.say(num(l.sums[own.to_u64()]), words, slow)
+        return
+    }
+    if c.playing {
+        let words = if c.words != "" { c.words.clone() } else if c.aligned { "Day ${num(c.run_at + 1.0)}" } else { month_long(c.run_at.to_i64()) }
+        c.say(num(l.at(clamp(c.run_at - start, 0.0, l.age()))), words, false)
+        return
+    }
+    let (first, last) = c.extent()
+    if c.goal.a <= first && c.goal.b >= last { c.say(num(l.total), "stars since ${day_long(l.start)}", slow); return }
+    let gained = l.at(clamp(c.goal.b - start, 0.0, l.age())) - l.at(clamp(c.goal.a - start, 0.0, l.age()))
+    c.say("+${num(gained)}", c.days(std.f64.round(c.goal.a), std.f64.round(c.goal.b) - 1.0), slow)
+}
+priv fn Chart.say(mut c: Chart, value: str, words: str, slow: bool) needs { Web } {
+    if value != c.figured { slide(c.figure, c.figured, value, slow); c.figured = value.clone() }
+    if words != c.said { c.note.text(words); c.said = words.clone() }
+}
+priv fn Chart.days(c: Chart, from: f64, to: f64) -> str { if c.aligned { "days ${num(from + 1.0)} to ${num(to + 1.0)}" } else { days_of(from.to_i64(), to.to_i64()) } }
+
+/// What is special about a day.
+priv fn about(l: Life, own: u64) -> str {
+    let (stars, rank, words) = (l.daily[own], 1u64, "")
+    for other in l.daily { if other > stars { rank += 1 } }
+    if stars > 1.0 && rank <= 50 { words.push(if rank == 1 { ", its best day ever" } else { ", its ${ordinal(rank)} best day" }) }
+    let day = l.start + own.to_i64()
+    for jump in l.jumps {
+        if day < jump.from || day > jump.to { continue }
+        let (release, talk) = (jump.release.clone(), jump.talk())
+        if release != "" { words.push(", near $release") }
+        if talk != "" { words.push(", ${when(release == "", "near ")}“$talk” on Hacker News") }
+        break
+    }
+    words
+}
+
+priv fn Chart.place_date(mut c: Chart) needs { Web } {
+    c.date.flag("hidden", c.day() is .None)
+    let .Some(day) = c.day() else { return }
+    let text = if c.aligned { "day ${num(day.to_f64() + 1.0)}" } else { day_long(day) }
+    if text != c.dated { c.date.text(text); c.date_wide = Web.offset_width(c.date); c.dated = move text }
+    let half = c.date_wide / 2.0
+    c.date.go(clamp(c.x_of(day.to_f64() + 0.5), c.box.left + half - 8.0, c.box.right - half + 8.0) - half, c.box.bottom + 4.0)
+}
+
+// The names of its jumps, when a repository is alone
+
+priv fn Chart.make_flags(mut c: Chart) needs { Web } {
+    c.flags_host.html("")
+    c.flags = []
+    if c.count != 1 { return }
+    for i in 0..std.num.min(9, c.lines[0].life.jumps.len()) {
+        let jump = c.lines[0].life.jumps[i].clone()
+        let (release, talk, stars) = (esc(jump.release), esc(jump.talk()), jump.stars)
+        let el = c.flags_host.add("button", "flag").keep()
+        el.set("type", "button")
+        el.set("data-do", "jump $i")
+        el.html("<b>+${short(stars)}</b>${if release != "" { " $release" } else if talk != "" { " “$talk”" } else { "" }}")
+        el.set("aria-label", "Jump of ${num(stars)} stars, ${days_of(jump.from, jump.to)}${if release != "" { ", near $release" } else if talk != "" { ", near a post on Hacker News: ${jump.talk()}" } else { "" }}")
+        let peak = c.lines[0].life.peak(jump)
+        c.flags.push(Flag { el, jump: move jump, peak })
+    }
+}
+
+/// Flies to a jump of the lit repository and holds its best day.
+pub fn Chart.open_jump(mut c: Chart, i: u64) needs { Web } {
+    if c.count == 0 { return }
+    let jump = c.lines[c.top()].life.jumps[i].clone()
+    let (peak, side) = (c.lines[c.top()].life.peak(jump), max(16.0, (jump.to - jump.from + 1).to_f64()))
+    c.fly(jump.from.to_f64() - side, jump.to.to_f64() + 1.0 + side)
+    c.pin(peak)
+}
+
+priv fn Chart.place_flags(c: Chart) needs { Web } {
+    let taken: Vec<[f64; 4]> = []
+    let box = c.box
+    for f in c.flags {
+        let l: view Life = c.lines[0].life
+        let day = if c.daily { f.peak.to_f64() + 0.5 } else { f.jump.to.to_f64() + 1.0 }
+        let (x, y) = (c.x_of(day), clamp(c.y_of(l, day - l.from()), box.top, box.bottom))
+        let (w, h) = (Web.offset_width(f.el), Web.offset_height(f.el))
+        let tight = x - w - 14.0 < box.left // no room to the left, so it goes under the line on the right
+        let left = if tight { x + 10.0 } else { x - w - 12.0 }
+        // The line rises towards the jump, so a name to its left stands above the line.
+        let top = max(0.0, if tight { y + (if c.daily { 0.0 } else { 10.0 }) } else { min(y - h / 2.0, if c.daily { std.f64.INFINITY } else { c.y_of(l, c.day_of(left + w) - l.from()) - h - 3.0 }) })
+        let fits = f.jump.stars > (if c.daily { 0.0 } else { (c.now.high - c.now.low) * 0.008 }) && c.now.a <= f.jump.from.to_f64() && x <= box.right + 1.0 && x > box.left && left + w < box.right && top + h < box.bottom
+            && !c.playing && c.brush is .None && c.pinned is .None && c.lines.len() == 1 && ![left < t[2] + 6.0 && left + w > t[0] - 6.0 && top < t[3] + 3.0 && top + h > t[1] - 3.0 for t in taken].contains(true)
+        f.el.mark("on", fits)
+        f.el.set("tabindex", if fits { "0" } else { "-1" })
+        if fits { taken.push([left, top, left + w, top + h]); f.el.go(left, top) }
+    }
+}
+
+// The whole history below, with a window on the part above
+
+priv fn Chart.paint_map(mut c: Chart) needs { Web } {
+    let (first, last) = c.extent()
+    let (w, h) = (Web.client_width(c.map_canvas), Web.client_height(c.map_canvas))
+    if w == 0.0 { return }
+    let whole = last - first
+    let key = "${joined(c.repos(), ",")}|${c.top()}|${c.aligned}|${c.daily}|$w|${c.ink.panel}|${c.ratio}"
+    if key != c.map_key { // it changes far less often than the chart
+        c.map_key = move key
+        let p = Web.context(c.map_canvas, "2d", "{}")
+        Web.transform(p, c.ratio, 0.0, 0.0, c.ratio, 0.0, 0.0)
+        Web.clear_rect(p, 0.0, 0.0, w, h)
+        let lines: Vec<Vec<(f64, f64)>> = []
+        let high = 1.0
+        for i in 0..c.count {
+            let l: view Life = c.lines[i].life
+            let start = c.start_of(l) - first
+            let points: Vec<(f64, f64)> = []
+            let x = max(0.0, start / whole * w)
+            while x <= min(w, (start + l.age()) / whole * w) + 0.01 {
+                let day = x / w * whole - start
+                let v = if c.daily { l.pace(day, max(7.0, whole / 200.0)) } else { l.at(day) }
+                points.push((x, v))
+                high = max(high, v)
+                x += 2.0
+            }
+            lines.push(move points)
+        }
+        Web.set_line(p, 1.25)
+        Web.set_join(p, "round")
+        for i in 0..lines.len() {
+            let lit = i == c.top()
+            Web.set_stroke(p, if lit { c.ink.red } else { c.ink.tones[c.lines[i].tone] })
+            Web.set_alpha(p, if lit { 1.0 } else { 0.7 })
+            Web.begin(p)
+            for q in lines[i] { Web.line_to(p, q.0, h - 3.0 - q.1 / high * (h - 8.0)) }
+            Web.stroke(p)
+        }
+    }
+    let left = clamp((c.now.a - first) / whole * w, 0.0, w)
+    c.lens.css("transform", "translateX(${px(left)})")
+    c.lens.css("width", px(max(8.0, clamp((c.now.b - first) / whole * w, 0.0, w) - left)))
+}
+
+// Playing
+
+pub fn Chart.play(mut c: Chart) needs { Web } {
+    if c.count == 0 || still() { return }
+    c.gather()
+    c.unpin()
+    c.cursor = .None
+    c.playing = true
+    c.run_a = c.goal.a
+    c.run_b = c.goal.b
+    c.run_at = c.goal.a
+    c.run_told = c.goal.a
+    c.done = 0.0
+    c.first = ""
+    c.words = ""
+    c.host.mark("playing", true)
+    c.news.play = true
+    c.awake = true
+}
+
+priv fn Chart.advance(mut c: Chart, seconds: f64) needs { Web } {
+    c.done = min(1.0, c.done + seconds / PLAY_SECONDS)
+    // Slow at both ends, so the start and the last days can be read.
+    let eased = if c.done < 0.5 { 2.0 * c.done * c.done } else { 1.0 - std.f64.pow(2.0 - 2.0 * c.done, 2.0) / 2.0 }
+    c.run_at = mix(c.run_a, c.run_b, mix(c.done, eased, 0.5))
+    c.goal.a = c.run_a
+    c.goal.b = c.run_a + max((c.run_b - c.run_a) * 0.12, c.run_at - c.run_a)
+    c.aim()
+    c.now.a = c.goal.a
+    c.now.b = c.goal.b
+    c.now.average = c.goal.average
+    let has = [c.lines[i].life.at(clamp(c.run_at - c.start_of(c.lines[i].life), 0.0, c.lines[i].life.age())) for i in 0..c.count]
+    let ahead = top_of(has)
+    if c.first == "" || has[ahead] > has[c.top()] { c.first = c.lines[ahead].life.repo.clone() }
+    let (top, burst): (u64, f64) = (c.top(), 0.0)
+    if !c.aligned {
+        for o in c.overtakes { if o.day.to_f64() > c.run_told && o.day.to_f64() <= c.run_at { burst = 200.0; c.words = "${month_long(o.day)}: ${c.name_of(o.passer)} passes ${c.name_of(o.passed)}"; c.until = c.done + 0.13 } }
+        for jump in c.lines[top].life.jumps { if jump.to.to_f64() > c.run_told && jump.to.to_f64() <= c.run_at { burst = jump.stars } }
+    }
+    c.run_told = c.run_at
+    if c.until < c.done { c.words = "" }
+    if burst > 0.0 && c.lines[top].seen { c.spill(c.lines[top].end_x, c.lines[top].end_y, burst, 0.9) }
+    c.read(false)
+    if c.done >= 1.0 { c.stop() }
+}
+
+pub fn Chart.stop(mut c: Chart) needs { Web } {
+    if !c.playing { return }
+    c.playing = false
+    c.host.mark("playing", false)
+    c.set_view(c.run_a, c.run_b)
+    c.news.play = true
+    c.awake = true
+    c.read(false)
+}
+
+/// Puts spilled drops back on the chart.
+pub fn Chart.gather(mut c: Chart) { if c.spilled { c.spilled = false; c.awake = true } }
+
+// The pointer and the keys
+
+priv fn Chart.at(c: Chart, e: El) -> (f64, f64) needs { Web } { let b = c.canvas.box(); (Web.client_x(e) - b.x, Web.client_y(e) - b.y) }
+priv fn Chart.in_box(c: Chart, x: f64) -> f64 { c.day_of(clamp(x, c.box.left, c.box.right)) }
+
+pub fn Chart.down(mut c: Chart, e: El) needs { Web } {
+    if Web.button(e) != 0 || c.w == 0.0 { return }
+    c.stop()
+    let (id, (x, y)) = (Web.pointer_id(e), c.at(e))
+    c.fingers.push(Finger { id, x, y })
+    Web.capture(c.canvas, id)
+    c.press = .Some((x, c.in_box(x), said(Web.pointer(e)) != "mouse"))
+    c.moved = c.fingers.len() > 1
+    if c.fingers.len() == 2 {
+        c.brush = .None
+        c.pinch = .Some((c.goal.a, c.goal.b, c.day_of((c.fingers[0].x + x) / 2.0), max(20.0, std.f64.abs(c.fingers[0].x - x))))
+    }
+}
+pub fn Chart.move_to(mut c: Chart, e: El) needs { Web } {
+    if c.w == 0.0 || c.playing { return }
+    let ((x, y), id, mouse) = (c.at(e), Web.pointer_id(e), said(Web.pointer(e)) == "mouse")
+    for f in mut c.fingers { if f.id == id { f.x = x; f.y = y } }
+    c.awake = true
+    if c.pinch is .Some(p) && c.fingers.len() == 2 {
+        c.unpin()
+        c.zoom(p.0, p.1, p.2, p.3 / max(20.0, std.f64.abs(c.fingers[0].x - c.fingers[1].x)))
+        return
+    }
+    if c.press is .Some(s) {
+        if std.f64.abs(x - s.0) > 5.0 { c.moved = true }
+        if c.moved { c.unpin() }
+        if c.moved && !s.2 { c.brush = .Some((s.1, c.in_box(x))); c.read(false); return }
+    }
+    c.point(x, y, mouse)
+}
+/// Draws the days `a` to `b` together around one of them.
+priv fn Chart.zoom(mut c: Chart, a: f64, b: f64, day: f64, by: f64) needs { Web } { c.set_view(day - (day - a) * by, day + (b - day) * by) }
+
+pub fn Chart.up(mut c: Chart, e: El) needs { Web } {
+    let id = Web.pointer_id(e)
+    let there = c.fingers.len()
+    c.fingers.retain { f => f.id != id }
+    if c.fingers.len() == there { return }
+    c.awake = true
+    if c.pinch is .Some(_) { if c.fingers.is_empty() { c.pinch = .None; c.press = .None; c.tell() }; return }
+    let (brush, click) = (c.brush, c.press is .Some(_) && !c.moved)
+    c.press = .None
+    c.brush = .None
+    if said(Web.kind(e)) == "pointercancel" { c.leave(); return }
+    if brush is .Some(b) {
+        c.cursor = .None
+        let (from, to) = (min(b.0, b.1), max(b.0, b.1))
+        if to - from >= 1.0 { c.fly(from, max(to, from + LEAST)) } else { c.leave() }
+    } else if click {
+        let held = c.pinned
+        let (x, y) = c.at(e)
+        c.unpin()
+        c.point(x, y, said(Web.pointer(e)) == "mouse")
+        if c.cursor is .Some(day) && held != c.cursor { if c.hovered != "" { c.lead = c.hovered.clone() }; c.pin(day) }
+    }
+}
+/// The wheel zooms with Ctrl, which is also a pinch on a trackpad, and moves along the days sideways.
+pub fn Chart.wheel(mut c: Chart, e: El) needs { Web } {
+    let (dx, dy, g) = (Web.delta_x(e), Web.delta_y(e), c.goal)
+    if Web.ctrl(e) || Web.meta(e) { c.zoom(g.a, g.b, c.day_of(c.at(e).0), std.f64.exp(clamp(dy, -40.0, 40.0) * 0.012)) } else if std.f64.abs(dx) > std.f64.abs(dy) {
+        let step = dx / (c.box.right - c.box.left) * (g.b - g.a)
+        c.set_view(g.a + step, g.b + step)
+    } else { return }
+    Web.prevent(e)
+    c.tell()
+}
+
+/// The strip below: drag the window or one of its edges.
+pub fn Chart.hold(mut c: Chart, e: El) needs { Web } {
+    if Web.button(e) != 0 { return }
+    Web.prevent(e)
+    c.stop()
+    let (day, edge, g) = (c.map_day(e), Web.target(e).attr("data-edge"), c.goal)
+    let half = (g.b - g.a) / 2.0
+    if edge == "" && (day < g.a || day > g.b) { c.set_view(day - half, day + half) }
+    c.held = .Some((move edge, day, c.goal.a, c.goal.b))
+    Web.capture(c.map, Web.pointer_id(e))
+    c.map.mark("held", true)
+    c.unpin()
+    c.awake = true
+}
+priv fn Chart.map_day(c: Chart, e: El) -> f64 needs { Web } { let b = c.map.box(); let (first, last) = c.extent(); first + clamp((Web.client_x(e) - b.x) / b.w, 0.0, 1.0) * (last - first) }
+pub fn Chart.drag(mut c: Chart, e: El) needs { Web } {
+    let .Some(h) = c.held.clone() else { return }
+    let day = c.map_day(e)
+    if h.0 == "from" { c.set_view(min(day, h.3 - LEAST), h.3) } else if h.0 == "to" { c.set_view(h.2, max(day, h.2 + LEAST)) } else { c.set_view(h.2 + day - h.1, h.3 + day - h.1) }
+    c.awake = true
+}
+pub fn Chart.let_go(mut c: Chart) needs { Web } { if c.held is .Some(_) { c.held = .None; c.map.mark("held", false); c.tell() } }
+
+/// A key on one of the edges of the strip.
+pub fn Chart.edge_key(mut c: Chart, edge: str, key: str) needs { Web } {
+    let g = c.goal
+    let step = max(1.0, (g.b - g.a) / 20.0) * (if key == "ArrowLeft" { -1.0 } else { 1.0 })
+    if edge == "from" { c.set_view(min(g.a + step, g.b - LEAST), g.b) } else { c.set_view(g.a, max(g.b + step, g.a + LEAST)) }
+    c.tell()
+}
+/// A key on the chart. Says whether it was one of the chart's.
+pub fn Chart.key(mut c: Chart, key: str, shift: bool) -> bool needs { Web } {
+    let g = c.goal
+    if c.count == 0 { return false }
+    if key == "Escape" { if c.pinned is .Some(_) { c.unpin() } else { c.fly_all() }; return true }
+    if key == "+" || key == "=" || key == "-" {
+        let (day, by): (f64, f64) = (if c.cursor is .Some(d) { d.to_f64() } else { (g.a + g.b) / 2.0 }, if key == "-" { 1.6 } else { 0.6 })
+        c.fly(day - (day - g.a) * by, day + (g.b - day) * by)
+        return true
+    }
+    if key == "Enter" || key == " " { if c.cursor is .Some(d) { c.pin(d); return true }; return false }
+    if key != "ArrowLeft" && key != "ArrowRight" { return false }
+    c.stop()
+    let step = (if shift { max(1.0, std.f64.round((g.b - g.a) / 20.0)) } else { 1.0 }).to_i64() * (if key == "ArrowLeft" { -1i64 } else { 1 })
+    let from = c.cursor
+    c.unpin()
+    c.cursor = .Some(std.num.clamp(if from is .Some(d) { d + step } else { std.f64.floor(g.b).to_i64() - 1 }, std.f64.ceil(g.a).to_i64(), std.f64.ceil(g.b).to_i64() - 1))
+    c.read(false)
+    c.live.text("${c.lines[c.top()].life.repo}: ${c.figured}, ${c.said}")
+    c.awake = true
+    true
+}
+
+priv fn Chart.point(mut c: Chart, x: f64, y: f64, mouse: bool) needs { Web } {
+    if c.pinned is .Some(_) { return }
+    if x < c.box.left - 6.0 || x > c.box.right + 6.0 { c.leave(); return }
+    c.cursor = .Some(std.num.clamp(std.f64.floor(c.in_box(x)).to_i64(), std.f64.floor(c.now.a).to_i64(), std.f64.ceil(c.now.b).to_i64() - 1))
+    if mouse && c.count > 1 {
+        let (day, near, name): (i64, f64, str) = (std.f64.floor(c.day_of(x)).to_i64(), 14.0, "")
+        for i in 0..c.count { if c.spot(i, day) is .Some(at) && std.f64.abs(at - y) < near { near = std.f64.abs(at - y); name = c.lines[i].life.repo.clone() } }
+        if name != "" { c.hover(name) }
+    }
+    c.read(false)
+}
+/// Lights a line as long as the pointer is on its name.
+pub fn Chart.hover(mut c: Chart, name: str) needs { Web } { if c.hovered != name { c.hovered = name.clone(); c.read(c.cursor is .None); c.awake = true } }
+pub fn Chart.leave(mut c: Chart) needs { Web } {
+    if c.pinned is .Some(_) || c.brush is .Some(_) { return }
+    let was = c.cursor is .Some(_) || c.hovered != ""
+    c.cursor = .None
+    c.hovered = ""
+    if was { c.read(true) }
+    c.awake = true
+}
+
+/// Holds a day: a drop runs down to its date, and the words above stay.
+pub fn Chart.pin(mut c: Chart, day: i64) needs { Web } {
+    c.pinned = .Some(day)
+    c.cursor = .Some(day)
+    c.drip = if still() { 1.0 } else { 0.0 }
+    c.bang = if std.f64.abs(c.now.a - c.goal.a) > 1.0 { 0.38 } else { 0.0 }
+    c.host.mark("pinned", true)
+    c.read(true)
+    c.awake = true
+}
+pub fn Chart.unpin(mut c: Chart) needs { Web } {
+    if c.pinned is .None { return }
+    c.pinned = .None
+    c.cursor = .None
+    c.host.mark("pinned", false)
+    c.read(true)
+    c.awake = true
+}
+
+// Shared with the rest of the page
+
+/// Moves an element.
+pub fn El.go(e: El, x: f64, y: f64) needs { Web } { e.css("transform", "translate(${px(x)}, ${px(y)})") }
+
+/// Writes a number. With `slow`, the digits that differ roll in.
+pub fn slide(el: El, old: str, text: str, slow: bool) needs { Web } {
+    if !slow || still() { el.text(text); return }
+    let (n, was, out) = (text.len(), old.len(), "")
+    for i in 0..n {
+        let same = was + i >= n && old.byte(was + i - n) == text.byte(i)
+        out.push("<span${when(!same, " class='turn' style='--i:$i'")}>${text[i..i + 1]}</span>")
+    }
+    el.html(out)
+}
+
+/// Moves the red mark of a row of buttons under the pressed one.
+pub fn glide(group: El) needs { Web } {
+    let (mark, on) = (group.one("i"), group.one("[aria-pressed=true]:not([hidden])"))
+    mark.css("opacity", if on.is() { "1" } else { "0" })
+    if !on.is() { return }
+    let old = said(Web.property(Web.style(mark), "transform"))
+    let place = "translateX(${Web.offset_left(on)}px)"
+    mark.css("width", "${Web.offset_width(on)}px")
+    mark.css("transform", place)
+    if old != "" && old != place { mark.again("wet") }
+}
+/// Lets the animation of a class run once more.
+pub fn El.again(e: El, class: str) needs { Web } { e.mark(class, false); let _ = Web.offset_width(e); e.mark(class, true) }
+/// Shows the last so many days, or `all`.
+pub fn Chart.period(mut c: Chart, days: str) needs { Web } { c.unpin(); if days == "all" { c.fly_all() } else { let (_, end) = c.extent(); c.fly(end - number(days), end) } }

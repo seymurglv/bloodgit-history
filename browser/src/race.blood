@@ -1,0 +1,533 @@
+/// The race: every repository's stars, day by day, as blood running to the right. Whoever leads is red, the faster one grows
+/// the more solid it runs, and the scale above moves with the leader.
+namespace browser
+
+priv const LENGTH: f64 = 22.0 // seconds at normal speed, without the slow passes
+priv const STRETCH: f64 = 0.6 // how far the head of the fastest bar runs ahead, in heights of a bar
+priv const SLOW: f64 = 1.4 // seconds of slow motion around an overtake
+priv const SCALE: f64 = 26.0 // the height of the numbers above the lanes
+
+@derive(Copy) priv struct Splash { i: u64, x: f64, y: f64, r: f64, age: f64 = 0.0, life: f64 }
+@derive(Copy) priv struct Place { i: u64, stars: f64, pace: f64, out: bool }
+/// A stroke of blood: whose it is, how red and how clear, and where along the bar.
+@derive(Copy) priv struct Wet { i: u64, heat: f64, quiet: f64, along: f64 = 1.0, stroke: [f64; 6] }
+/// What makes a bar spurt: the day it joins, and its biggest jumps, when they made a difference.
+@derive(Copy) priv struct Spurt { i: u64, day: f64, stars: f64 }
+
+/// The race itself, without a page: what the standings are, and how they move on.
+pub struct Run {
+    lives: Vec<Life> = [], passes: Vec<Pass> = [], names: Vec<str> = [], from: f64 = 0.0, to: f64 = 1.0, final: f64 = 1.0, spurts: Vec<Spurt> = [], clock: f64 = 0.0, focus: f64 = 0.0, hover: Option<u64> = .None,
+    day: f64 = 0.0, slow: f64 = 0.0, hold: f64 = 0.0, splashes: Vec<Splash> = [], gains: Vec<Spurt> = [], over: bool = false, called: Option<u64> = .None, grain: Vec<f64> = [], slots: Vec<f64> = [], heat: Vec<f64> = [], settled: bool = true,
+}
+priv fn Run.new(lives: [Life], passes: [Pass]) -> Run {
+    let r = Run { lives: [l.clone() for l in lives], passes: [p.clone() for p in passes], names: names_of([l.repo.clone() for l in lives]) }
+    // Nothing happens while the oldest runs alone, so the clock starts shortly before the second one joins.
+    let first = ranked([-l.from() for l in lives])
+    r.from = max(lives[first[0]].from(), lives[first[1]].from() - 60.0)
+    r.to = most([l.end().to_f64() for l in lives])
+    r.final = max(1.0, most([l.total for l in lives]))
+    for i in 0..lives.len() {
+        r.spurts.push(Spurt { i, day: lives[i].from(), stars: 0.0 })
+        for j in 0..std.num.min(3, lives[i].jumps.len()) { let jump = lives[i].jumps[j].clone(); if jump.stars > lives[i].total * 0.03 { r.spurts.push(Spurt { i, day: jump.to.to_f64() + 1.0, stars: jump.stars }) } }
+    }
+    let from = r.from
+    r.seek(from)
+    r
+}
+/// The last day that is fully counted.
+priv fn Run.shown(r: Run) -> i64 { max(r.from, std.f64.ceil(r.day) - 1.0).to_i64() }
+priv fn Run.seek(mut r: Run, day: f64) {
+    r.day = day
+    r.slow = 0.0
+    r.splashes = []
+    r.gains = []
+    r.over = day >= r.to
+    r.called = .None
+    for k in 0..r.passes.len() { if r.passes[k].day.to_f64() + 1.0 <= day { r.called = .Some(k) } }
+    r.grain = r.density()
+    r.slots = Vec.filled(r.lives.len(), 0.0)
+    r.heat = Vec.filled(r.lives.len(), 0.0)
+    let order = r.order()
+    for rank in 0..order.len() { r.slots[order[rank].i] = rank.to_f64() }
+    r.heat[order[0].i] = 1.0
+}
+priv fn Run.standing(r: Run, i: u64) -> Place { let at = r.day - r.lives[i].from(); let stars = r.lives[i].at(at); Place { i, stars, pace: stars - r.lives[i].at(at - 14.0), out: at < 0.0 } }
+/// All of them, whoever leads first.
+priv fn Run.order(r: Run) -> Vec<Place> {
+    let all = [r.standing(i) for i in 0..r.lives.len()]
+    [all[i] for i in ranked([s.stars for s in all])]
+}
+/// How dense each bar's grain should be: the more stars a day beside the fastest one, the denser.
+priv fn Run.density(r: Run) -> Vec<f64> {
+    let paces = [r.standing(i).pace for i in 0..r.lives.len()]
+    let fastest = max(20.0, most(paces))
+    [0.14 + std.f64.sqrt(p / fastest) * 0.76 for p in paces]
+}
+/// Throws drops off the head of a bar.
+priv fn Run.spurt(mut r: Run, i: u64, count: u64, force: f64) needs { Web } { for _ in 0..count { r.splashes.push(Splash { i, x: any(-40.0, 260.0) * force, y: any(-230.0, 60.0) * force, r: any(0.8, 3.4), life: any(0.5, 1.05) }) } }
+priv fn Run.near(mut r: Run, now: f64, to: f64, rate: f64, enough: f64) -> f64 { let x = now; if approach(mut x, to, rate, enough) { r.settled = false }; x }
+
+/// Moves on by so many seconds. Slows down at an overtake, so it can be seen. Answers whether there is more.
+priv fn Run.advance(mut r: Run, dt: f64, speed: f64) -> bool needs { Web } {
+    r.clock += dt
+    r.slow = max(0.0, r.slow - dt * speed)
+    let (was, next, passed): (f64, f64, Option<u64>) = (r.day, min(r.to, r.day + dt * (r.to - r.from) / LENGTH * speed * (if r.slow > 0.0 { 0.12 } else { 1.0 })), .None)
+    if r.slow > 0.0 { next = min(next, r.hold) }
+    for k in 0..r.passes.len() { let day = r.passes[k].day.to_f64() + 1.0; if day > was && day <= next { passed = .Some(k) } }
+    if passed is .Some(k) {
+        r.slow = SLOW
+        r.called = .Some(k)
+        next = r.passes[k].day.to_f64() + 1.0
+        // Slow motion stays in the month of the overtake, so the clock agrees with the call.
+        r.hold = next
+        while month_long(r.hold.to_i64()) == month_long(r.passes[k].day) { r.hold += 1.0 }
+        let i = r.pair(k).0
+        r.spurt(i, 26, 1.0)
+    } else if r.called is .Some(k) { if next > r.passes[k].day.to_f64() + (r.to - r.from) / 20.0 { r.called = .None } }
+    r.day = next
+    for s in r.spurts.clone() { if s.day > was && s.day <= next {
+        r.spurt(s.i, if s.stars > 0.0 { 16 } else { 7 }, if s.stars > 0.0 { 0.9 } else { 0.5 })
+        if s.stars > 0.0 { r.gains.retain { g => g.i != s.i }; r.gains.push(Spurt { i: s.i, day: 0.0, stars: s.stars }) }
+    } }
+    for s in mut r.splashes { s.age += dt }
+    r.splashes.retain { s => s.age < s.life }
+    for g in mut r.gains { g.day += dt } // here it is how long the words have been there
+    r.gains.retain { g => g.day < 1.8 }
+    r.settled = r.splashes.is_empty() && r.gains.is_empty()
+    // Release days come and go within a few frames, so the grain follows them slowly. Otherwise the bars flicker.
+    let (density, order) = (r.density(), r.order())
+    for i in 0..density.len() { let now = r.grain[i]; r.grain[i] = r.near(now, density[i], 1.0 - std.f64.exp(-dt * 4.0), 0.01) }
+    let focus = r.focus
+    r.focus = r.near(focus, if r.slow > 0.0 { 1.0 } else { 0.0 }, 1.0 - std.f64.exp(-dt * 6.0), 0.01)
+    for rank in 0..order.len() {
+        let i = order[rank].i
+        let (slot, heat) = (r.slots[i], r.heat[i])
+        r.slots[i] = r.near(slot, rank.to_f64(), 1.0 - std.f64.exp(-dt * 7.0), 0.004)
+        r.heat[i] = r.near(heat, if rank == 0 { 1.0 } else { 0.0 }, 1.0 - std.f64.exp(-dt * 3.6), 0.004)
+    }
+    if r.day >= r.to && !r.over { r.over = true; r.spurt(order[0].i, 40, 1.25); r.settled = false }
+    r.day < r.to || !r.settled
+}
+/// Who passed, and whom.
+priv fn Run.pair(r: Run, k: u64) -> (u64, u64) { let p: view Pass = r.passes[k]; (r.lives.find_index({ l => l.repo == p.passer }) ?? 0, r.lives.find_index({ l => l.repo == p.passed }) ?? 0) }
+priv fn Run.words(r: Run, k: u64) -> str { let (a, b) = r.pair(k); "${r.names[a]} passes ${r.names[b]}" }
+
+/// Draws the scale and the lanes below it: `width` by SCALE and `lane` times the number of repositories. With `bleeds` the
+/// bars and drops are not drawn but answered, for whoever draws them as blood between `under` and `p`.
+priv fn Run.draw(r: Run, p: El, under: El, width: f64, lane: f64, c: Ink, size: f64, whole: bool, bleeds: bool) -> Vec<Wet> needs { Web } {
+    let (wet, all, tall): (Vec<Wet>, Vec<Place>, f64) = ([], r.order(), std.f64.floor((lane - size - 30.0) / 4.0) * 4.0)
+    // The number at the right end of the scale grows with the leader; at first the leader still has room to run.
+    let top = max(r.final * 0.09, all[0].stars)
+    Web.set_font(p, "500 ${num(size)}px ${c.font}")
+    let reach = width - Web.width(Web.measure(p, num(r.final))) - size * 0.7 - tall * STRETCH // the numbers ride in front of the bars
+    let room = (width / Web.width(Web.measure(p, "m"))).to_u64()
+    r.draw_scale(under, top, reach, width, lane, c, size)
+    let rivals: Vec<u64> = []
+    if r.called is .Some(k) { let (a, b) = r.pair(k); rivals.push(a); rivals.push(b); if all.find_index({ s => s.i == a }) is .Some(at) { let last = all.len() - 1; all.swap(at, last) } } // the one that is passing is painted last
+    let heads: Vec<(f64, f64)> = Vec.filled(all.len(), (0.0, 0.0))
+    Web.set_baseline(p, "alphabetic")
+    for s in all {
+        let (i, y) = (s.i, SCALE + r.slots[s.i] * lane)
+        let quiet = if r.hover is .Some(h) { if h == i { 1.0 } else { 0.34 } } else if rivals.len() > 0 && !rivals.contains(i) { 1.0 - 0.6 * r.focus } else { 1.0 }
+        if rivals.len() > 0 && i == rivals[0] && std.f64.abs(r.slots[i] - std.f64.round(r.slots[i])) > 0.02 { if bleeds { Web.clear_rect(p, 0.0, y, width, lane - 6.0) } else { Web.set_alpha(p, 0.86); Web.set_fill(p, c.panel); Web.fill_rect(p, 0.0, y, width, lane - 6.0) } }
+        let name = if whole { r.lives[i].repo.clone() } else { r.names[i].clone() }
+        if name.len() > room { name = "${name[0..std.num.max(3, room - 1)]}…" }
+        Web.set_alpha(p, quiet)
+        Web.set_font(p, "500 ${num(size)}px ${c.font}")
+        Web.set_align(p, "left")
+        Web.set_fill(p, if s.out { c.mute } else { c.ink })
+        Web.fill_text(p, name, 0.0, y + size + 3.0)
+        let (upper, long, pace) = (y + size + 13.0, s.stars / top * reach, clamp((r.grain[i] - 0.14) / 0.76, 0.0, 1.0))
+        let tip = if s.out || long <= 0.0 { 0.0 } else { long + min(long, pace * tall * STRETCH * (0.85 + 0.15 * std.f64.sin(r.clock * 7.0 + i.to_f64() * 2.0))) }
+        if tip > 0.0 { if bleeds { r.wet_bar(mut wet, i, tip, upper, tall, pace, quiet) } else { r.draw_bar(p, i, long, tip, upper, tall, pace, quiet, c) } }
+        heads[i] = (tip, upper + tall / 2.0)
+        Web.set_alpha(p, quiet)
+        Web.set_fill(p, if s.out { c.mute } else { c.ink })
+        Web.fill_text(p, if s.out { "starts ${month_long(r.lives[i].start)}" } else { num(s.stars) }, if s.out { 0.0 } else { tip + size * 0.7 }, upper + tall / 2.0 + size * 0.35)
+        for g in r.gains { if g.i == i { // a jump is named above the head it pushed
+            Web.set_alpha(p, quiet * clamp((1.8 - g.day) * 2.5, 0.0, 1.0) * clamp(g.day * 8.0, 0.0, 1.0))
+            Web.set_fill(p, c.mute)
+            Web.set_font(p, "500 ${fix(size * 0.87, 1)}px ${c.font}")
+            Web.set_align(p, "right")
+            let words = "+${short(g.stars)}"
+            if tip - Web.width(Web.measure(p, words)) > name.len().to_f64() * size * 0.56 + 14.0 { Web.fill_text(p, words, tip, y + size + 3.0 - min(1.0, g.day * 3.0) * 2.0) }
+        } }
+    }
+    for s in r.splashes {
+        let (head, by, fall, left) = (heads[s.i], if bleeds { 1.0 } else { size / 15.0 }, s.y + 640.0 * s.age, clamp((1.0 - s.age / s.life) * 2.2, 0.0, 1.0))
+        let (x, y) = (head.0 + s.x * s.age * by, head.1 + (s.y * s.age + 320.0 * s.age * s.age) * by)
+        if bleeds {
+            let big = s.r * 1.25 * left
+            if big > 0.4 { wet.push(Wet { i: s.i, heat: r.heat[s.i], quiet: 1.0, stroke: [x, y, big, x - s.x * 0.022, y - fall * 0.022, big * 0.4] }) }
+        } else {
+            Web.set_alpha(p, left)
+            Web.set_fill(p, if r.heat[s.i] > 0.5 { c.red } else { c.tones[s.i % c.tones.len()] })
+            Web.begin(p)
+            Web.ellipse(p, x, y, s.r * by * (1.0 + std.f64.hypot(s.x, fall) / 620.0), s.r * by, std.f64.atan2(fall, s.x), 0.0, 7.0)
+            Web.fill(p)
+        }
+    }
+    Web.set_alpha(p, 1.0)
+    wet
+}
+/// Round numbers above the lanes, with a thin line through all of them. They slide left as the leader grows.
+priv fn Run.draw_scale(r: Run, p: El, top: f64, reach: f64, width: f64, lane: f64, c: Ink, size: f64) needs { Web } {
+    let (steps, power, seen): (Vec<f64>, f64, Vec<f64>) = ([], 1.0, [])
+    while power <= top { steps.push(power); steps.push(power * 5.0); power *= 10.0 }
+    Web.set_font(p, "400 ${num(size * 0.74)}px ${c.mono}")
+    Web.set_align(p, "center")
+    Web.set_baseline(p, "middle")
+    steps.reverse()
+    for step in steps {
+        let (alpha, v) = (clamp((step / top * reach - size * 5.0) / (size * 3.0), 0.0, 1.0), step)
+        if alpha == 0.0 { break }
+        while v <= top * (width / reach) {
+            let x = v / top * reach
+            if !seen.contains(v) && x <= width - size {
+                seen.push(v)
+                Web.set_alpha(p, alpha)
+                Web.set_fill(p, c.mute)
+                Web.fill_text(p, short(v), x, 7.0)
+                Web.set_fill(p, c.line)
+                Web.fill_rect(p, std.f64.round(x), 18.0, 1.0, SCALE - 22.0 + lane * r.lives.len().to_f64())
+            }
+            v += step
+        }
+    }
+    Web.set_alpha(p, 1.0)
+}
+/// Where a bar is at a part of its length, and how thick. `s`: its end, middle, sway, half its height, its head, how far its waves are, and its pace.
+priv fn shape_at(s: [f64], t: f64) -> (f64, f64) {
+    let x = t * s[0]
+    let k = clamp(1.0 - (s[0] - x) / 80.0, 0.0, 1.0)
+    let bulb = k * k * (3.0 - 2.0 * k)
+    let wave = 0.1 * std.f64.sin(x * 0.031 - s[5]) + 0.07 * std.f64.sin(x * 0.012 - s[5] * 0.6 + 1.0)
+    (s[1] + s[2] * t * t + (1.0 - t) * s[3] * 0.25, min(s[4], s[3] * (0.6 + 0.1 * s[6] + wave) * (1.0 - bulb) + s[4] * bulb))
+}
+/// A bar as strokes of blood: thin at its tail, with ripples that run to its head, which hangs ahead of it as a drop.
+priv fn Run.wet_bar(r: Run, mut wet: Vec<Wet>, i: u64, tip: f64, y: f64, tall: f64, pace: f64, quiet: f64) {
+    let (n, full) = (i.to_f64(), tall / 2.0)
+    let (middle, sway, head) = (y + full, std.f64.sin(r.clock * 3.1 + n * 1.9) * tall * 0.07 * (0.25 + pace), min(full * 1.06, tip / 2.0))
+    let (end, run) = (tip - head, r.clock * (1.4 + 5.0 * pace) + n * 2.0) // waves run through it, the faster the more stars it gets
+    let parts = clamp(std.f64.round(end / 18.0), 1.0, 56.0).to_u64()
+    let bar = Wet { i, heat: r.heat[i], quiet, stroke: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+    let shape = [end, middle, sway, full, head, run, pace]
+    let (py, first) = shape_at(shape, 0.0)
+    let (px, pr) = (first, first)
+    for k in 1..parts + 1 {
+        let t = k.to_f64() / parts.to_f64()
+        let (ty, wide) = shape_at(shape, t)
+        let (x, w) = (max(px + 0.1, first + (end - first) * t), if k == parts { head } else { wide })
+        let one = bar
+        one.along = t
+        one.stroke = [px, py, if k == 1 { pr } else { -pr }, x, ty, if k == parts { w } else { -w }]
+        wet.push(one)
+        px = x
+        py = ty
+        pr = w
+    }
+    // Now and then it hangs over, never as far as the next name.
+    let (k, x) = (0u64, 46.0 + (i * 37 % 60).to_f64())
+    while x < end - 10.0 {
+        let long = (6.0 + ((k * 5 + i * 3) % 7).to_f64()) * (0.8 + 0.2 * std.f64.sin(r.clock * 1.3 + k.to_f64() * 2.0 + n)) * min(1.0, (end - x) / 60.0)
+        let (ty, wide) = shape_at(shape, x / end)
+        let (from, half) = (ty + wide - 5.0, x - pace * 2.0)
+        for part in [[x, from, 6.0, half, from + 3.0 + long * 0.5, -2.2], [half, from + 3.0 + long * 0.5, -2.2, x - pace * 4.0, from + 4.0 + long, 3.1]] { let one = bar; one.along = x / end; one.stroke = part; wet.push(one) }
+        k += 1
+        x += 110.0 + ((k * 47 + i * 29) % 130).to_f64()
+    }
+}
+/// The outline of a flat bar: a stream with a round head that a fast one stretches.
+priv fn outline(p: El, neck: f64, tip: f64, y: f64, tall: f64, bend: f64, sway: f64) needs { Web } {
+    let half = tall / 2.0
+    Web.begin(p)
+    Web.move_to(p, 0.0, y)
+    Web.line_to(p, neck, y)
+    Web.curve_to(p, neck + bend, y, tip, y + half * 0.4 + sway, tip, y + half + sway)
+    Web.curve_to(p, tip, y + half * 1.6 + sway, neck + bend, y + tall, neck, y + tall)
+    Web.line_to(p, 0.0, y + tall)
+    Web.close_path(p)
+}
+/// So much of one color in another.
+priv fn blend(a: str, b: str, part: f64) -> str { let (x, y) = (rgb(a), rgb(b)); "rgb(${num(mix(y[0], x[0], part) * 255.0)} ${num(mix(y[1], x[1], part) * 255.0)} ${num(mix(y[2], x[2], part) * 255.0)})" }
+/// A bar without the graphics card, and for the video.
+priv fn Run.draw_bar(r: Run, p: El, i: u64, long: f64, tip: f64, y: f64, tall: f64, pace: f64, alpha: f64, c: Ink) needs { Web } {
+    let (n, half, heat, tone) = (i.to_f64(), tall / 2.0, r.heat[i], c.tones[i % c.tones.len()].clone())
+    let (neck, sway, bend, edge) = (max(0.0, long - half), std.f64.sin(r.clock * 3.1 + n * 1.9) * half * 0.16 * (0.25 + pace), half * 0.7 + (tip - long) * 0.3, (tip + half) * heat)
+    Web.save(p)
+    Web.set_alpha(p, alpha)
+    // Red comes in from the tail when it takes the lead, and goes back the same way.
+    for (red, color) in [(false, tone.clone()), (true, c.red.clone())] {
+        if red && heat <= 0.0 || !red && heat >= 1.0 { continue }
+        Web.save(p)
+        if red && heat < 1.0 { // its front is round
+            Web.begin(p)
+            Web.rect_path(p, -1.0, y - 2.0, max(0.0, edge + 1.0 - half), tall + 4.0)
+            Web.ellipse(p, edge - half, y + half, half, half + 2.0, 0.0, -std.f64.PI / 2.0, std.f64.PI / 2.0)
+            Web.clip(p)
+        }
+        // The more stars a day, the sooner the stream is full.
+        let body = Web.linear(p, 0.0, 0.0, max(1.0, tip), 0.0)
+        Web.stop(body, 0.0, blend(color, c.panel, 0.1 + 0.3 * pace))
+        Web.stop(body, 0.75 - 0.5 * pace, blend(color, c.panel, 0.74 + 0.16 * pace))
+        Web.stop(body, 1.0, color)
+        Web.set_fill_with(p, body)
+        outline(p, neck, tip, y, tall, bend, sway)
+        Web.fill(p)
+        Web.restore(p)
+    }
+    outline(p, neck, tip, y, tall, bend, sway)
+    Web.clip(p)
+    // What flows in it: soft streaks, faster in a faster one.
+    Web.set_cap(p, "round")
+    for k in 0u64..3 {
+        let (m, level) = (k.to_f64(), y + tall * (if k == 0 { 0.62 } else if k == 1 { 0.42 } else { 0.78 }))
+        Web.dash(p, "[${fix(tall * (1.6 + m * 0.7), 1)},${fix(tall * (5.0 + m * 2.3), 1)}]")
+        Web.set_dash_offset(p, -(r.clock * tall * (0.5 + 2.4 * pace) * (1.0 + m * 0.23)) - m * 57.0 - n * 91.0)
+        Web.set_line(p, tall * (0.2 - m * 0.045))
+        Web.set_stroke(p, if k == 1 { "rgb(255 255 255 / .07)" } else { "rgb(0 0 0 / .08)" })
+        Web.begin(p)
+        Web.move_to(p, 0.0, level)
+        Web.curve_to(p, tip * 0.35, level - tall * 0.12, tip * 0.7, level + tall * 0.12, tip, y + half + sway)
+        Web.stroke(p)
+    }
+    Web.dash(p, "[]")
+    // It is round: lit from above, dark below.
+    let round = Web.linear(p, 0.0, y, 0.0, y + tall)
+    for (at, tone) in [(0.0f64, "255 255 255 / .05"), (0.2, "255 255 255 / .3"), (0.42, "255 255 255 / 0"), (0.6, "0 0 0 / 0"), (1.0, "0 0 0 / .36")] { Web.stop(round, at, "rgb($tone)") }
+    Web.set_fill_with(p, round)
+    Web.fill_rect(p, 0.0, y, tip, tall)
+    if long > tall {
+        let (x, size) = (tip - half * 1.15, tall * 0.46)
+        let light = Web.radial(p, x, y + tall * 0.3, 0.0, x, y + tall * 0.3, size)
+        for (at, much) in [(0.0f64, ".62"), (0.3, ".16"), (1.0, "0")] { Web.stop(light, at, "rgb(255 255 255 / $much)") }
+        Web.set_fill_with(p, light)
+        Web.fill_rect(p, x - size, y, size * 2.0, tall)
+    }
+    Web.restore(p)
+}
+
+// On the page
+
+pub struct Race {
+    on: bool = false, run: Run = Run {}, awake: bool = false, playing: bool = false, waits: bool = false, seen: bool = false, speed: f64 = 1.0, host: El = NONE, under: El = NONE, canvas: El = NONE, range: El = NONE,
+    w: f64 = 0.0, lane: f64 = 76.0, ratio: f64 = 1.0, colors: Ink = Ink {}, wet: Vec<Wet> = [], ahead: u64 = 99, film: Film = Film {},
+}
+pub fn App.race_page(mut app: App) needs { Web } fails { Stop } {
+    let names = app.chosen("repos", bloodgit.RACERS)
+    app.race.on = true
+    if names.len() < 2 {
+        app.main.html("<div class='page plain'><h1 class='opening'>A race needs two. <span>Add a repository to begin.</span></h1><div data-lineup></div></div>")
+        app.race.run.lives = [Life.read("{\"repo\":\"$n\"}") for n in names]
+        app.line_new()
+        app.line_show("")
+        return
+    }
+    if !app.main.one(".waiting").is() { app.waiting("Lining them up") }
+    let data: str = try { app.need("compare?repos=${listed_in(names)}")? } catch { Stop.Wait => fail .Wait, Stop.Trouble { of } => {
+        let rest = [n.clone() for n in names if !like(n, of.repo)]
+        if rest.len() < 2 || rest.len() == names.len() { fail .Trouble { of: move of } }
+        app.main.html("<div class='page plain'><p class='failure' role='alert'>${esc(explain(of).1)} <a href='/race?repos=${listed_in(rest)}'>Race without it</a></p></div>")
+        return
+    } }
+    let (lives, passes) = ([Life.read(r) for r in items(part(data, "repos"))], passes_of(part(data, "overtakes")))
+    app.source(lives[0].as_of)
+    app.on.vigil.end()
+    app.on.vigil = Vigil {}
+    let run = Run.new(lives, passes)
+    let (words, marks) = (joined(run.names, " / "), each(passes, { _, o => "<i style='left:calc(7px + (100% - 14px) * ${fix((o.day.to_f64() + 1.0 - run.from) / (run.to - run.from), 4)})'></i>" }))
+    title("${words} race")
+    app.main.html("<div class='page plain'><h1 class='unseen'>Race: ${esc(words)}</h1><div data-lineup></div><div class='race' data-track><div class='reading'><div><p class='figure'></p><p class='note' role='status'></p></div>${slip("speed", "Speed", [("1", "1x"), ("3", "3x")], "1")}</div>
+<div class='track'><canvas class='under' aria-hidden='true'></canvas><canvas class='over' aria-hidden='true'></canvas><p class='unseen' role='status'></p></div>
+<div class='scrub'><input type='range' min='${fix(run.from, 0)}' max='${fix(run.to, 0)}' step='1' aria-label='Date'>$marks<span class='peek' aria-hidden='true'></span></div></div>
+<section class='part' data-part='passed'><header><h2>Overtakes</h2><p>${press()} one to go there.</p></header><div>${passed_html(lives, passes, [])}</div></section></div>")
+    let (host, to) = (app.main.one("[data-track]"), run.to)
+    if still() { run.seek(to) }
+    app.race = Race { on: true, run: move run, waits: !still(), host: host.keep(), under: host.one(".under").keep(), canvas: host.one(".over").keep(), range: host.one("input").keep(), film: Film { kind: film_kind() } }
+    app.line_new()
+    app.line_show("")
+    let buttons: Vec<(str, str, str)> = []
+    if !still() { buttons.push(("play", "play", "Play")) }
+    if app.race.film.kind != "" { buttons.push(("video", "film", "Video")) }
+    app.dock = Dock.new(NONE, buttons)
+    app.slab_begin(host.one(".track"), 0.7, [(0.0, 9999.0, 26.0)])
+    host.mark("bled", app.on.slab.drip.on())
+    Web.observe(app.sizes, app.race.under)
+    Web.observe(app.sights, host)
+    app.race_fit()
+    app.glides()
+}
+pub fn App.race_fit(mut app: App) needs { Web } {
+    if !app.race.host.is() { return }
+    let w = Web.client_width(app.race.under)
+    if w == 0.0 || w == app.race.w { return }
+    app.race.w = w
+    app.race.lane = if w < 560.0 { 66.0 } else { 76.0 }
+    app.race.ratio = min(2.0, Web.pixel_ratio(WORLD))
+    let h = SCALE + app.race.lane * app.race.run.lives.len().to_f64()
+    for canvas in [app.race.under, app.race.canvas] { Web.set_width(canvas, w * app.race.ratio); Web.set_height(canvas, h * app.race.ratio); canvas.css("height", px(h)) }
+    app.race.awake = true
+}
+pub fn App.race_play(mut app: App, on: bool) needs { Web } {
+    if !app.race.host.is() || on == app.race.playing { return }
+    app.race.playing = on
+    app.race.awake = true
+    app.race.waits = false
+    app.played(on)
+    if on { if app.race.run.day >= app.race.run.to { let from = app.race.run.from; app.race.run.seek(from) } } else {
+        app.race.run.grain = app.race.run.density() // at rest a bar shows its true speed
+        app.race_tell()
+    }
+}
+/// It came into view, or went out of it: plays once it can be seen, and goes on when it comes back.
+pub fn App.race_seen(mut app: App, seen: bool) needs { Web } { if seen { if app.race.waits { app.race_play(true) } } else if app.race.playing { app.race_play(false); app.race.waits = true } }
+/// The standings in words, for those who can't see the bars. Told at rest, not on every frame.
+priv fn App.race_tell(app: App) needs { Web } {
+    let r: view Run = app.race.run
+    app.race.host.one(".unseen").text("${day_long(r.shown())}: ${joined(["${r.lives[s.i].repo} ${num(s.stars)}" for s in r.order() if !s.out], ", ")}.")
+}
+pub fn App.race_seek(mut app: App, day: f64) needs { Web } { app.race_play(false); app.race.waits = false; app.race.run.seek(day); app.race.awake = true; app.race_tell() }
+/// The day of an overtake, when a day lies as close to one as a pointer can tell.
+priv fn Race.snap(r: Race, day: f64) -> (f64, Option<u64>) {
+    let (least, found): (f64, Option<u64>) = ((r.run.to - r.run.from) / max(200.0, r.w) * 6.0, .None)
+    for k in 0..r.run.passes.len() { let far = std.f64.abs(r.run.passes[k].day.to_f64() + 1.0 - day); if far < least { least = far; found = .Some(k) } }
+    (if found is .Some(k) { r.run.passes[k].day.to_f64() + 1.0 } else { day }, found)
+}
+pub fn App.race_drag(mut app: App, day: f64) needs { Web } { let to = app.race.snap(day).0; app.race_seek(to) }
+/// The pointer is over it: on a lane, or on the line of time.
+pub fn App.race_hand(mut app: App, e: El, at: El) needs { Web } {
+    if !app.race.host.is() || said(Web.pointer(e)) != "mouse" { return }
+    let (row, scrub) = (std.f64.floor((Web.client_y(e) - app.race.canvas.box().y - SCALE) / app.race.lane), app.race.host.one(".scrub"))
+    // The others step back, and the words above are about this one.
+    let name = at.up(".chips [data-repo]").attr("data-repo")
+    let hover: Option<u64> = if app.race.canvas.same(at) { app.race.run.slots.find_index({ s => std.f64.round(s) == row }) } else if name != "" { app.race.run.lives.find_index({ l => l.repo == name }) } else { .None }
+    if hover != app.race.run.hover { app.race.run.hover = hover; app.race.awake = true }
+    let there = scrub.holds(at)
+    scrub.mark("peeking", there)
+    if !there { for mark in scrub.all("i") { mark.mark("near", false) }; return }
+    // Which month that would be, or who passed whom there.
+    let (b, r, peek): (Box, view Run, El) = (app.race.range.box(), app.race.run, scrub.one(".peek"))
+    let (day, passed) = app.race.snap(r.from + clamp((Web.client_x(e) - b.x - 7.0) / (b.w - 14.0), 0.0, 1.0) * (r.to - r.from))
+    peek.text(if passed is .Some(k) { "${r.words(k)}, ${month_long(r.passes[k].day)}" } else { month_long(max(r.from, day - 1.0).to_i64()) })
+    let marks = scrub.all("i")
+    for k in 0..marks.len() { marks[k].mark("near", passed == .Some(k)) }
+    let wide = Web.offset_width(peek)
+    peek.css("transform", "translateX(${px(clamp(7.0 + (day - r.from) / (r.to - r.from) * (b.w - 14.0) - wide / 2.0, 0.0, b.w - wide))})")
+}
+/// What the line under the date says.
+priv fn Run.told(r: Run) -> str {
+    let order = r.order()
+    if r.hover is .Some(h) {
+        let at = order.find_index({ s => s.i == h }) ?? 0
+        let own = order[at]
+        if own.out { return "${r.names[h]} has no stars yet" }
+        let gap = if at > 0 { "${num(order[0].stars - own.stars)} behind ${r.names[order[0].i]}" } else { "${num(own.stars - order[1].stars)} ahead of ${r.names[order[1].i]}" }
+        return "${r.names[h]}: $gap, +${num(own.pace / 2.0)} a week"
+    }
+    if r.called is .Some(k) { return "${r.words(k)}, ${day_long(r.passes[k].day)}" }
+    if r.day >= r.to { "${r.names[order[0].i]} is ahead by ${plural(order[0].stars - order[1].stars, "star")}" } else { "${r.names[order[0].i]} leads" }
+}
+pub fn App.race_tick(mut app: App, dt: f64) needs { Web } {
+    let speed = app.race.speed
+    let more = app.race.playing && app.race.run.advance(dt, speed)
+    if app.race.playing && !more { app.race_play(false) }
+    app.race.awake = more
+    if app.race.w == 0.0 { return }
+    let (r, ratio, h) = (app.race.run.shown(), app.race.ratio, SCALE + app.race.lane * app.race.run.lives.len().to_f64())
+    let (under, over) = (Web.context(app.race.under, "2d", "{}"), Web.context(app.race.canvas, "2d", "{}"))
+    for p in [under, over] { Web.transform(p, ratio, 0.0, 0.0, ratio, 0.0, 0.0); Web.clear_rect(p, 0.0, 0.0, app.race.w, h) }
+    let wet = app.race.run.draw(over, under, app.race.w, app.race.lane, app.on.slab.colors, 15.0, app.race.w >= 560.0, app.on.slab.drip.on())
+    app.race.wet = move wet
+    app.on.slab.stir()
+    let (note, hot, words) = (app.race.host.one(".note"), app.race.run.called is .Some(_) && app.race.run.hover is .None, app.race.run.told())
+    app.race.host.one(".figure").text(month_long(r))
+    if note.words() != words { note.text(words) }
+    note.mark("hot", hot)
+    let ahead = app.race.run.order()[0].i
+    if ahead != app.race.ahead { app.race.ahead = ahead; let name = app.race.run.lives[ahead].repo.clone(); app.line_light(name) }
+    Web.set_value(app.race.range, fix(app.race.run.day, 1))
+    app.race.range.css("--done", "${fix((app.race.run.day - app.race.run.from) / (app.race.run.to - app.race.run.from) * 100.0, 2)}%")
+    app.race.range.set("aria-valuetext", day_long(r))
+}
+/// Hands the bars to the blood on the block, each in its color and the leader in red.
+pub fn Race.pour(r: Race, mut s: Slab) needs { Web } {
+    let (red, ground, dx, dy) = (rgb(s.colors.red), rgb(s.colors.panel), Web.offset_left(r.under), Web.offset_top(r.under))
+    s.drip.fresh()
+    for w in r.wet {
+        let own = rgb(s.colors.tones[w.i % s.colors.tones.len()])
+        let hot = clamp(w.heat * 2.0 - (1.0 - w.along), 0.0, 1.0) // red comes in from the head when it takes the lead
+        s.drip.also([(w.stroke[0] + dx).to_f32(), (w.stroke[1] + dy).to_f32(), w.stroke[2].to_f32(), (w.stroke[3] + dx).to_f32(), (w.stroke[4] + dy).to_f32(), w.stroke[5].to_f32()],
+            [mix(ground[0], mix(own[0], red[0], hot), w.quiet), mix(ground[1], mix(own[1], red[1], hot), w.quiet), mix(ground[2], mix(own[2], red[2], hot), w.quiet)])
+    }
+}
+
+// The video
+
+priv const FILM: f64 = 13.0 // seconds of racing in it
+/// Films the race onto a canvas as it goes. It takes as long as the video lasts.
+pub struct Film { on: bool = false, kind: str = "", run: Run = Run {}, canvas: El = NONE, recorder: El = NONE, rest: f64 = 0.0, speed: f64 = 1.0 }
+
+/// The kind of video this browser can write, or `""`.
+priv fn film_kind() -> str needs { Web } {
+    let writer = Web.recorder_type(WORLD)
+    if !writer.is() || !Web.stream_maker(Web.create(document(), "canvas")).is() { return "" }
+    for kind in ["video/mp4;codecs=avc1.640028", "video/mp4;codecs=avc1.42E01F", "video/mp4", "video/webm;codecs=vp9", "video/webm"] { if Web.records(writer, kind) { return kind.clone() } }
+    ""
+}
+pub fn App.film_begin(mut app: App) needs { Web } {
+    app.race_play(false)
+    app.dock.open("video", "A video of the race", "<canvas class='film' width='1920' height='1080' aria-hidden='true'></canvas><p class='film-bar'><i></i></p><p class='under' role='status'>Filming. It takes as long as the video, about a quarter of a minute.</p>")
+    let (kind, canvas) = (app.race.film.kind.clone(), app.dock.tray.one("canvas").keep())
+    let r = Run.new(app.race.run.lives, app.race.run.passes)
+    let speed = max(1.4, (LENGTH + r.passes.len().to_f64() * SLOW) / FILM)
+    app.race.film = Film { on: true, kind: kind.clone(), run: move r, canvas, speed }
+    app.film_paint()
+    let recorder = Web.recorder(WORLD, Web.stream(canvas, 30.0), "{\"mimeType\":\"$kind\",\"videoBitsPerSecond\":5000000}").keep()
+    recorder.on("dataavailable", app.act(.Filmed))
+    Web.start(recorder)
+    app.race.film.recorder = recorder
+}
+pub fn App.film_end(mut app: App) needs { Web } { if app.race.film.on { app.race.film.on = false; Web.stop_recording(app.race.film.recorder) } }
+/// Behind another tab nothing is drawn, so the film waits as well.
+pub fn App.film_waits(app: App, on: bool) needs { Web } { if app.race.film.on { if on { Web.pause(app.race.film.recorder) } else { Web.resume(app.race.film.recorder) } } }
+pub fn App.film_tick(mut app: App, dt: f64) needs { Web } {
+    if app.dock.shown != "video" { app.film_end(); return }
+    let speed = app.race.film.speed
+    if !app.race.film.run.advance(dt, speed) { app.race.film.rest += dt }
+    app.film_paint()
+    let r: view Run = app.race.film.run
+    app.dock.tray.one(".film-bar i").css("width", "${fix((r.day - r.from) / (r.to - r.from) * 100.0, 1)}%")
+    if app.race.film.rest > 1.6 { app.film_end() }
+}
+priv fn line(p: El, words: str, font: str, color: str, right: bool, x: f64, y: f64) needs { Web } { Web.set_align(p, if right { "right" } else { "left" }); Web.set_font(p, font); Web.set_fill(p, color); Web.fill_text(p, words, x, y) }
+priv fn App.film_paint(app: App) needs { Web } {
+    let (r, c, p, side): (view Run, Ink, El, f64) = (app.race.film.run, Ink.of(root()), Web.context(app.race.film.canvas, "2d", "{\"alpha\":false}"), 72.0)
+    let lane = min(150.0, std.f64.floor((430.0 - SCALE) / r.lives.len().to_f64()))
+    Web.transform(p, 1.5, 0.0, 0.0, 1.5, 0.0, 0.0)
+    Web.set_fill(p, c.panel)
+    Web.fill_rect(p, 0.0, 0.0, 1280.0, 720.0)
+    Web.set_baseline(p, "alphabetic")
+    line(p, "GitHub stars", "400 22px ${c.font}", c.mute, false, side, 82.0)
+    line(p, month_long(r.shown()), "500 76px ${c.font}", c.ink, false, side - 4.0, 158.0)
+    if r.called is .Some(k) { line(p, r.words(k), "500 28px ${c.font}", c.red, true, 1280.0 - side, 154.0) }
+    line(p, said(Web.host(Web.location(WORLD))), "400 16px ${c.mono}", c.mute, false, side, 684.0)
+    line(p, "stars up to ${day_long(r.to.to_i64() - 1)}", "400 16px ${c.mono}", c.mute, true, 1280.0 - side, 684.0)
+    Web.save(p)
+    Web.translate(p, side, 208.0)
+    let _ = r.draw(p, p, 1280.0 - side * 2.0, lane, c, if lane > 80.0 { 26.0 } else { 20.0 }, true, false)
+    Web.restore(p)
+}
+/// The video is there.
+pub fn App.filmed(mut app: App, e: El) needs { Web } {
+    let sheet = app.dock.tray.one(".sheet-body")
+    if app.dock.shown != "video" || app.race.film.rest <= 1.6 { return }
+    let blob = Web.data(e)
+    let (address, bytes) = (said(Web.object_url(Web.url(WORLD), blob)), Web.size(blob))
+    let file = "${swap(joined(app.race.run.names, "-"), "/", "-")}-race.${if app.race.film.kind.starts_with("video/mp4") { "mp4" } else { "webm" }}"
+    // The last picture of the film stays above the button.
+    for old in sheet.all(".film-bar, .under") { Web.remove(old) }
+    let button = sheet.add("button", "wide red")
+    button.set("type", "button")
+    button.set("data-do", "film ${esc(address)} ${esc(file)}")
+    button.text("Save video, ${if bytes < 1e6 { "${num(bytes / 1000.0)} KB" } else { "${fix(bytes / 1e6, 1)} MB" }}")
+}

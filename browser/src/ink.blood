@@ -1,0 +1,577 @@
+/// What the lit line lets out: ink that runs down from it, and in it the stars as drops. They can be stirred, and spilled
+/// into jars. `liquid` moves both; here they get their numbers, and are drawn.
+namespace browser
+
+priv const FINE: u64 = 3 // cells of ink in a cell of water, both ways
+priv const BUDGET: f64 = 7.0 // milliseconds of a frame the drops may take
+priv const NICE: [f64; 10] = [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0]
+priv const JAR: f64 = 0.7 // how full the fullest jar gets
+priv const CROWD: f64 = 5.0 // the fewest drops in a cell that still flow like a liquid
+priv const FLIGHT: f64 = 0.62 // seconds in the air before the jars catch the drops
+priv const FLOWS: f64 = 40.0 // seconds the ink goes on while nobody touches the page
+
+// Thin ink is a veil and thick ink is solid. On paper it takes light away, on black it gives it back.
+priv const INKED: str = "#version 300 es
+precision highp float; in vec2 at; uniform sampler2D ink; uniform vec2 cells, part; uniform vec3 red, page; uniform float dark, strong; uniform vec4 edge; out vec4 o;
+// Smooth between cells, also in its slope: four reads for sixteen cells.
+float d(vec2 p) {
+  p = p * cells - .5; vec2 i = floor(p), f = p - i, f2 = f * f, f3 = f2 * f;
+  vec2 w0 = (1. - 3. * f + 3. * f2 - f3) / 6., w1 = (4. - 6. * f2 + 3. * f3) / 6., w3 = f3 / 6., w2 = 1. - w0 - w1 - w3;
+  vec2 a = w0 + w1, b = w2 + w3, pa = (i - .5 + w1 / a) / cells, pb = (i + 1.5 + w3 / b) / cells;
+  return a.y * (a.x * texture(ink, pa).r + b.x * texture(ink, vec2(pb.x, pa.y)).r) + b.y * (a.x * texture(ink, vec2(pa.x, pb.y)).r + b.x * texture(ink, pb).r);
+}
+void main() {
+  vec2 p = vec2(at.x, 1. - at.y) * part; vec2 one = 1. / cells;
+  float here = d(p);
+  // Threads thinner than the cells would blur, so what stands out from its surroundings stands out a little more.
+  vec2 far = one * 2.6;
+  float round = (texture(ink, p + far).r + texture(ink, p - far).r + texture(ink, p + vec2(far.x, -far.y)).r + texture(ink, p + vec2(-far.x, far.y)).r) * .25;
+  here = max(0., here + (here - round) * 1.1) * strong;
+  // It comes out of nothing where the picture goes on outside its frame.
+  here *= smoothstep(edge.x, edge.y, p.x) * (1. - smoothstep(edge.z, edge.w, p.x));
+  if (here < .002) discard;
+  vec2 slope = vec2(d(p + vec2(one.x, 0)) - d(p - vec2(one.x, 0)), d(p + vec2(0, one.y)) - d(p - vec2(0, one.y))) * strong;
+  vec3 n = normalize(vec3(-slope * 3.2, 1.));
+  float lit = dot(n, normalize(vec3(-.45, -.75, .62)));
+  float shine = pow(max(0., dot(n, normalize(vec3(-.3, -.55, 1.)))), 60.) * smoothstep(.25, .9, here);
+  if (dark > .5) {
+    // Deep and brown where it is thin, red where it is thick, and lit from above.
+    float body = 1. - exp(-here * 1.9);
+    vec3 c = mix(red * vec3(.34, .12, .3), red * vec3(1.02, .9, .95), smoothstep(.05, .95, body)) * smoothstep(0., .5, body) * (.42 + .82 * lit);
+    c += vec3(1., .34, .32) * pow(clamp(here - .5, 0., 1.), 2.) * .4 + vec3(1., .8, .78) * shine * .16;
+    o = vec4(c, clamp(max(c.r, body), 0., 1.));
+  } else {
+    vec3 through = exp(-here * (1.05 - .35 * lit) * (vec3(1.02) - red) * vec3(1.5, 2.1, 1.9));
+    float least = min(through.g, min(through.r, through.b));
+    o = vec4(page * (through - least) + vec3(1) * shine * .08, 1. - least);
+  }
+}"
+priv const POINTS: str = "#version 300 es
+layout(location=0) in float x; layout(location=1) in float y;
+uniform vec2 box; uniform float cell, size;
+void main() { gl_Position = vec4(x * cell / box.x * 2. - 1., 1. - y * cell / box.y * 2., 0, 1); gl_PointSize = size; }"
+priv const DOT: str = "#version 300 es
+precision highp float; uniform vec4 color; uniform float size; out vec4 o;
+void main() { if (size > 3.) { vec2 p = gl_PointCoord - .5; if (dot(p, p) > .25) discard; } o = vec4(color.rgb * color.a, color.a); }"
+priv const SOFT: str = "#version 300 es
+precision highp float; uniform float weight; out vec4 o;
+void main() { vec2 p = gl_PointCoord * 2. - 1.; float r = max(0., 1. - dot(p, p)); o = vec4(r * r * weight); }"
+// A thick liquid: solid where enough drops are, darker inside, and lit from above along its edge.
+priv const BODY: str = "#version 300 es
+precision highp float; in vec2 at; uniform sampler2D drops; uniform vec2 texel; uniform vec3 color; uniform vec4 walls; uniform float shown; out vec4 o;
+// Beside a wall and on the floor half of what would count is missing, so the rest counts for more.
+float side(float away) { return 2. - smoothstep(-.3, 1., away / walls.w); }
+float d(vec2 by) { vec2 p = at + by * texel; float x = p.x / texel.x, y = p.y / texel.y; return texture(drops, p).r * side(x - walls.x) * side(walls.y - x) * side(y - walls.z); }
+void main() {
+  float here = d(vec2(0)); float edge = fwidth(here) + .02; float a = smoothstep(.42 - edge, .42 + edge, here);
+  if (a <= 0.) discard;
+  // The surface is round at its edge and calm inside, where only slow waves show.
+  vec2 near = vec2(d(vec2(1.5, 0)) - d(vec2(-1.5, 0)), d(vec2(0, 1.5)) - d(vec2(0, -1.5)));
+  vec2 far = vec2(d(vec2(7, 0)) - d(vec2(-7, 0)), d(vec2(0, 7)) - d(vec2(0, -7)));
+  float rim = 1. - smoothstep(.42, .95, here);
+  vec3 n = normalize(vec3(-near * 1.5 * rim - far * .22, .5));
+  float light = pow(max(0., dot(n, normalize(vec3(-.3, .8, .5)))), 40.);
+  float shade = .74 + .2 * at.y + .26 * n.y * (1. - rim * .5);
+  vec3 c = color * clamp(shade, .5, 1.12) * (1. - .25 * rim * step(near.y, 0.)) + vec3(1) * light * rim * .8;
+  o = vec4(c, 1) * a * shown;
+}"
+
+/// Where water can be in a grid: everywhere but at its edges.
+priv fn walled(wide: u64, high: u64) -> Vec<f32> { [if i % wide > 0 && i % wide < wide - 1 && i >= wide && i < wide * (high - 1) { 1.0f32 } else { 0.0 } for i in 0..wide * high] }
+/// Takes what is around a place along with (`u`, `v`), or with `out` pushes it away.
+priv fn shove(mut gu: [f32], mut gv: [f32], wide: u64, high: u64, x: f64, y: f64, reach: f64, u: f64, v: f64, force: f64, out: bool) {
+    for row in max(1.0, y - reach).to_u64()..min(high.to_f64() - 1.0, max(1.0, y + reach)).to_u64() { for column in max(1.0, x - reach).to_u64()..min(wide.to_f64() - 1.0, max(1.0, x + reach)).to_u64() {
+        let (dx, dy, i) = (column.to_f64() - x, row.to_f64() - y, row * wide + column)
+        let near = 1.0 - (dx * dx + dy * dy) / (reach * reach)
+        if near <= 0.0 { continue }
+        let far = max(0.1, std.f64.hypot(dx, dy))
+        gu[i] += (if out { dx / far * near * force } else { (u - gu[i].to_f64()) * near * force }).to_f32()
+        gv[i] += (if out { dy / far * near * force } else { (v - gv[i].to_f64()) * near * force }).to_f32()
+    } }
+}
+
+/// Ink in water, for one canvas. `cell` is the size of a cell of water in pixels.
+pub struct Water {
+    gl: El = NONE, shade: Program = Program {}, texture: El = NONE, cell: f64 = 8.0, w: f64 = 0.0, h: f64 = 0.0, wide: u64 = 0, high: u64 = 0, time: f64 = 0.0, walls: [u64; 3] = [0, 0, 0],
+    ink: Vec<f32> = [], next: Vec<f32> = [], u: Vec<f32> = [], v: Vec<f32> = [], old_u: Vec<f32> = [], old_v: Vec<f32> = [], open: Vec<f32> = [], full: Vec<f32> = [], line: Vec<f32> = [], strength: Vec<f32> = [],
+}
+pub fn Water.new(gl: El, cell: f64) -> Water needs { Web } { Water { gl, cell, shade: Program.new(gl, WHOLE, INKED), texture: Web.create_texture(gl).keep() } }
+/// Fits the water to a box. What was in it is gone.
+pub fn Water.size(mut a: Water, w: f64, h: f64) {
+    if w == a.w && h == a.h { return }
+    a.w = w
+    a.h = h
+    a.wide = (std.f64.ceil(w / a.cell / 4.0) * 4.0).to_u64()
+    a.high = max(5.0, std.f64.ceil(h / a.cell)).to_u64()
+    a.walls = [0, 0, 0]
+    let (cells, across) = (a.wide * a.high, a.wide * FINE)
+    a.time = 0.0
+    a.ink = zeros(cells * FINE * FINE)
+    a.next = zeros(cells * FINE * FINE)
+    a.u = zeros(cells)
+    a.v = zeros(cells)
+    a.old_u = zeros(cells)
+    a.old_v = zeros(cells)
+    a.full = Vec.filled(cells, 1.0)
+    a.open = walled(a.wide, a.high)
+    a.line = zeros(across)
+    a.strength = zeros(across)
+}
+/// Lets the ink out along the lit line: the more stars a day somewhere, the more of it. Walls stand where the picture ends.
+priv fn Water.springs(mut a: Water, c: Chart) {
+    let (i, box) = (c.top(), c.box)
+    let shift = c.shift(c.lines[i].life)
+    let (from, to, days) = (shift, if c.playing { min(c.run_at, shift + c.lines[i].life.age()) } else { shift + c.lines[i].life.age() }, max(c.now.average, (c.now.b - c.now.a) / 60.0))
+    let walls: [u64; 3] = [max(1.0, max(box.left, c.x_of(from)) / a.cell).to_u64(), min(a.wide.to_f64() - 1.0, std.f64.ceil(min(box.right, c.x_of(to)) / a.cell)).to_u64(), min(a.high.to_f64() - 1.0, std.f64.ceil(box.bottom / a.cell)).to_u64()]
+    if walls != a.walls {
+        a.walls = walls
+        for k in 0..a.open.len() { a.open[k] = if k % a.wide >= walls[0] && k % a.wide < walls[1] && k >= a.wide && k < walls[2] * a.wide { 1.0 } else { 0.0 } }
+        for k in a.wide..a.open.len() {
+            if a.open[k] == 0.0 || a.open[k - 1] == 0.0 { a.u[k] = 0.0 }
+            if a.open[k] == 0.0 || a.open[k - a.wide] == 0.0 { a.v[k] = 0.0 }
+        }
+    }
+    let highest: f64 = 0.0
+    for k in 0..a.line.len() {
+        let x = (k.to_f64() + 0.5) * a.cell / FINE.to_f64()
+        let day = c.day_of(x)
+        let here = x >= box.left && x <= box.right && day >= from && day <= to
+        let pace = if here { c.lines[i].life.pace(day - shift, days) } else { 0.0 }
+        highest = max(highest, pace)
+        a.strength[k] = pace.to_f32()
+        a.line[k] = (if here { min(box.bottom, c.y_of(c.lines[i].life, day - shift) + 1.0) * FINE.to_f64() / a.cell } else { (a.high * FINE).to_f64() }).to_f32()
+    }
+    for k in 0..a.line.len() { if a.line[k] < (a.high * FINE).to_f32() { a.strength[k] = (0.3 + 0.7 * std.f64.sqrt(max(0.0, a.strength[k].to_f64()) / max(highest, 1e-9))).to_f32() } }
+}
+/// How it goes: `flow` is how much the line lets out, `keep` and `calm` how much of the ink and of the movement is left after a second.
+@derive(Copy) pub struct Way { flow: f64 = 0.0, keep: f64 = 0.9, calm: f64 = 0.35, weight: f64 = 36.0, swirl: f64 = 18.0, fall: f64 = 0.8 }
+pub fn Water.step(mut a: Water, dt: f64, way: Way) {
+    a.time += dt
+    let set = [n.to_f32() for n in [FINE.to_f64(), dt, way.weight, way.swirl, std.f64.pow(way.keep, dt), std.f64.pow(way.calm, dt), a.time, way.flow, way.fall]]
+    liquid.run_ink(mut a.ink, mut a.next, mut a.u, mut a.v, mut a.old_u, mut a.old_v, a.open, a.full, a.line, a.strength, a.wide.to_u32(), 8, set)
+    std.mem.swap(mut a.ink, mut a.next)
+}
+/// A drop falls in.
+pub fn Water.plunge(mut a: Water, x: f64, y: f64, size: f64, amount: f64, speed: f64) {
+    let k = FINE.to_f64() / a.cell
+    liquid.run_plunge(mut a.ink, mut a.u, mut a.v, a.wide.to_u32(), FINE.to_u32(), (x * k).to_f32(), (y * k).to_f32(), (size * k).to_f32(), amount.to_f32(), speed.to_f32())
+}
+/// Pushes it around a place, in pixels a second.
+pub fn Water.push(mut a: Water, x: f64, y: f64, u: f64, v: f64, reach: f64) { let c = a.cell; shove(mut a.u, mut a.v, a.wide, a.high, x / c, y / c, reach / c, u / c, v / c, 0.4, false) }
+/// Draws into the view that is set, over what is there. `edge`: where it begins and ends from left to right.
+pub fn Water.draw(mut a: Water, colors: Ink, strong: f64, edge: [f64; 4]) needs { Web } {
+    let (gl, across, down) = (a.gl, (a.wide * FINE).to_f64(), (a.high * FINE).to_f64())
+    let (w, h) = (across * a.cell / FINE.to_f64(), down * a.cell / FINE.to_f64()) // a little bigger than the box
+    Web.use_program(gl, a.shade.made)
+    Web.bind_texture(gl, PICTURE, a.texture)
+    Web.number_texture(gl, PICTURE, 0, 0x822d, across, down, 0, 0x1903, FLOAT, a.ink)
+    softly(gl)
+    Web.enable(gl, BLEND)
+    Web.blend_function(gl, 1, 0x303)
+    a.shade.two("part", a.w / w, a.h / h)
+    a.shade.two("cells", across, down)
+    a.shade.three("red", rgb(colors.red))
+    a.shade.three("page", rgb(colors.panel))
+    a.shade.one("dark", if dark() { 1.0 } else { 0.0 })
+    a.shade.one("strong", strong)
+    a.shade.four("edge", [edge[0] / w, edge[1] / w, edge[2] / w, edge[3] / w])
+    Web.draw_arrays(gl, TRIANGLES, 0, 3)
+}
+/// The ink under the line as the chart has it now, run down and stopped, for a picture.
+pub fn poured(c: Chart) -> El needs { Web } {
+    let canvas = Web.create(document(), "canvas")
+    Web.set_width(canvas, c.w * 2.0)
+    Web.set_height(canvas, c.h * 2.0)
+    let gl = Web.context(canvas, "webgl2", "{\"alpha\":true,\"premultipliedAlpha\":true,\"antialias\":false,\"preserveDrawingBuffer\":true}")
+    if !gl.is() || c.count == 0 { return NONE }
+    let a = Water.new(gl, 11.0)
+    a.size(c.w, c.h)
+    a.springs(c)
+    for i in 0..260 { a.step(1.0 / 45.0, Way { flow: if i < 50 { 22.0 } else { 7.0 } }) }
+    Web.viewport(gl, 0.0, 0.0, c.w * 2.0, c.h * 2.0)
+    a.draw(c.ink, 1.0, [-2.0, -1.0, c.w + 1.0, c.w + 2.0])
+    canvas
+}
+
+/// The drops of one repository: `count` from `from`, and up to a multiple of four after that. Spilled, they lie in a jar.
+priv struct Range { repo: str, total: f64, tone: u64, from: u64, count: u64, to: u64, left: u64 = 0, right: u64 = 0, bottom: u64 = 0 }
+
+pub struct Drops {
+    awake: bool = false, seen: bool = true, spilled: bool = false, canvas: El = NONE, gl: El = NONE, points: Program = Program {}, soft: Program = Program {}, body: Program = Program {}, buffers: [El; 2] = [NONE, NONE], texture: El = NONE, target: El = NONE, jars: El = NONE,
+    water: Water = Water {}, w: f64 = 0.0, h: f64 = 0.0, ratio: f64 = 1.0, cell: f64 = 5.0, wide: u64 = 0, high: u64 = 0,
+    x: Vec<f32> = [], y: Vec<f32> = [], u: Vec<f32> = [], v: Vec<f32> = [], home_x: Vec<f32> = [], home_y: Vec<f32> = [], days: Vec<f32> = [], chance: Vec<f32> = [],
+    gu: Vec<f32> = [], gv: Vec<f32> = [], old_u: Vec<f32> = [], old_v: Vec<f32> = [], pair_u: Vec<f32> = [], pair_v: Vec<f32> = [], open: Vec<f32> = [], full: Vec<f32> = [],
+    ranges: Vec<Range> = [], each: f64 = 1.0, most: f64 = 25000.0, born: u64 = 0, key: Vec<f64> = [], usual: f64 = 6.0, hand: Hand = Hand {},
+    stirred: f64 = 0.0, air: f64 = 0.0, rush: f64 = 4.0, rest: f64 = FLOWS, tired: bool = false, owed: f64 = 0.0, moved: f64 = 0.0, slow: f64 = 0.0, took: f64 = 0.0, told: f64 = 0.0,
+}
+/// Under the lines of a chart. Without a graphics card that can do it nothing is there.
+pub fn Drops.under(c: Chart) -> Drops needs { Web } {
+    let (canvas, gl) = canvas_in(c.stage, "liquid", true, true)
+    if !gl.is() { return Drops {} }
+    let d = Drops { awake: true, canvas, gl, points: Program.new(gl, POINTS, DOT), soft: Program.new(gl, POINTS, SOFT), body: Program.new(gl, WHOLE, BODY), buffers: [Web.create_buffer(gl).keep(), Web.create_buffer(gl).keep()],
+        texture: Web.create_texture(gl).keep(), target: Web.create_framebuffer(gl).keep(), jars: c.stage.add("div", "jars").keep(), water: Water.new(gl, 8.0) }
+    // How many drops this machine moves within the budget.
+    let count: u64 = 24000
+    d.room(count)
+    d.grid(500.0, 290.0, 5.0)
+    for i in 0..count { d.x[i] = any(2.0, 57.0).to_f32(); d.y[i] = any(2.0, 57.0).to_f32() }
+    let best: f64 = 100.0
+    for i in 0..5 { let from = now(); d.flow(6.0); best = min(best, now() - from) }
+    d.most = clamp(BUDGET / max(0.05, best) * count.to_f64(), 25000.0, 600000.0)
+    d.w = 0.0
+    d
+}
+pub fn Drops.on(d: Drops) -> bool { d.gl.is() }
+pub fn Drops.end(d: Drops) needs { Web } { give_back(d.canvas, d.gl) }
+pub fn Drops.wake(mut d: Drops) { d.rest = if d.tired { 3.0 } else { FLOWS }; d.awake = d.on() && d.seen }
+
+/// Room for so many drops.
+priv fn Drops.room(mut d: Drops, count: u64) {
+    fit(mut d.x, count)
+    fit(mut d.y, count)
+    fit(mut d.u, count)
+    fit(mut d.v, count)
+    fit(mut d.home_x, count)
+    fit(mut d.home_y, count)
+    fit(mut d.days, count)
+    fit(mut d.chance, count)
+}
+priv fn fit(mut xs: Vec<f32>, count: u64) { xs.reserve(count); while xs.len() < count { xs.push(0.0) }; xs.truncate(count) }
+/// Air over the stage without a breath in it, in cells of so many pixels.
+priv fn Drops.grid(mut d: Drops, w: f64, h: f64, cell: f64) {
+    if d.cell != cell { let by = (d.cell / cell).to_f32(); for i in 0..d.x.len() { d.x[i] *= by; d.y[i] *= by } }
+    d.cell = cell
+    d.wide = std.f64.ceil(w / cell).to_u64() + 1
+    d.high = std.f64.ceil(h / cell).to_u64() + 2
+    let cells = d.wide * d.high
+    d.gu = zeros(cells)
+    d.gv = zeros(cells)
+    d.old_u = zeros(cells)
+    d.old_v = zeros(cells)
+    d.pair_u = zeros(cells * 2)
+    d.pair_v = zeros(cells * 2)
+    d.full = Vec.filled(cells, 1.0)
+    d.open = walled(d.wide, d.high)
+    d.stirred = 0.0
+}
+priv fn Drops.flow(mut d: Drops, usual: f64) {
+    liquid.run_flow(d.x, d.y, mut d.u, mut d.v, mut d.gu, mut d.gv, mut d.old_u, mut d.old_v, mut d.pair_u, mut d.pair_v, mut d.full, d.open, d.wide.to_u32(), usual.to_f32(), 10.0, 22, 0.9)
+}
+
+// Which star is which drop
+
+/// How many stars a drop stands for, so that there are not too many.
+priv fn Drops.stars(d: Drops, stars: f64) -> f64 { for n in NICE { if stars / n <= d.most { return n } }; 1000.0 }
+/// Writes the day and the chance of every drop of a line after those that are there.
+priv fn Drops.add_line(mut d: Drops, l: Line) {
+    let (from, count) = (if d.ranges.len() > 0 { d.ranges[d.ranges.len() - 1].to } else { 0 }, max(1.0, l.life.total / d.each).to_u64())
+    let to = from + (count + 3) / 4 * 4
+    if d.x.len() < to { d.room(to) }
+    let day: u64 = 0
+    for i in 0..to - from {
+        let star = min(l.life.total - 0.5, (i.to_f64() + 0.5) * d.each)
+        while day + 1 < l.life.sums.len() && l.life.sums[day] <= star { day += 1 }
+        let before = if day > 0 { l.life.sums[day - 1] } else { 0.0 }
+        d.days[from + i] = (day.to_f64() + clamp((star - before) / max(1.0, l.life.daily[day]), 0.0, 1.0)).to_f32()
+        let v = std.f64.sin((i + 1).to_f64() * 12.9898) * 43758.5453
+        d.chance[from + i] = (v - std.f64.floor(v)).to_f32()
+    }
+    d.ranges.push(Range { repo: l.life.repo.clone(), total: l.life.total, tone: l.tone, from, count, to })
+}
+/// Sends the drops of a line to their places on the chart as it is now.
+priv fn Drops.places(mut d: Drops, c: Chart, i: u64, from: u64, to: u64) {
+    let (n, box, shift) = (c.now, c.box, c.shift(c.lines[i].life))
+    let heights: Vec<f32> = [if n.daily > 0.0 { c.y_of_day(c.lines[i].life.pace(c.day_of(box.left + k.to_f64()) - shift, n.average)).to_f32() } else { 0.0f32 } for k in 0..max(2.0, std.f64.ceil(box.right - box.left) + 1.0).to_u64()]
+    let end = if c.playing { min(c.run_at - shift, c.lines[i].life.age()) } else { c.lines[i].life.age() }
+    let view = [v.to_f32() for v in [n.a - shift, n.b - shift, box.left, box.right, box.top, box.bottom, n.low, n.high, n.log, n.floor, n.daily, max(0.0, end), d.cell]]
+    liquid.run_places(mut d.home_x[from..to], mut d.home_y[from..to], d.days[from..to], d.chance[from..to], heights, d.each.to_f32(), view)
+}
+
+/// The chart was drawn, so the drops may have to go elsewhere.
+pub fn Drops.sync(mut d: Drops, c: Chart) needs { Web } {
+    if !d.on() || d.spilled || c.w == 0.0 || c.count == 0 { return }
+    if d.w != c.w || d.h != c.h || d.ratio != min(2.0, c.ratio) {
+        d.w = c.w
+        d.h = c.h
+        d.ratio = min(2.0, c.ratio)
+        Web.set_width(d.canvas, std.f64.round(d.w * d.ratio))
+        Web.set_height(d.canvas, std.f64.round(d.h * d.ratio))
+        d.grid(d.w, d.h, 5.0)
+        d.water.size(d.w, d.h)
+        d.key = []
+        fine_picture(d.gl, d.texture, d.target, std.f64.ceil(d.w / 2.0), std.f64.ceil(d.h / 2.0))
+        Web.bind_framebuffer(d.gl, TARGET, NONE)
+    }
+    let top = c.top()
+    let each = d.stars(c.lines[top].life.total)
+    let old: u64 = 0
+    if d.ranges.is_empty() || d.ranges[0].repo != c.lines[top].life.repo || d.each != each {
+        if d.ranges.len() > 0 { old = d.ranges[0].to }
+        d.each = each
+        d.ranges = []
+        d.add_line(c.lines[top])
+        d.room(d.ranges[0].to)
+        d.key = []
+    }
+    let (n, box, count) = (c.now, c.box, d.ranges[0].to)
+    let key: Vec<f64> = [n.a, n.b, n.low, n.high, n.log, n.daily, n.aligned, n.average, box.left, box.right, box.bottom, if c.playing { c.run_at } else { -1.0 }]
+    let first = d.key.is_empty()
+    if !first && ![key[i] == d.key[i] for i in 0..key.len()].contains(false) { return }
+    d.key = move key
+    // Ink from where the line was a moment ago would look like another line, so it washes out while the line moves.
+    if !c.playing { d.moved = 0.16 }
+    let (was_x, was_y) = (d.home_x.clone(), d.home_y.clone())
+    d.places(c, top, 0, count)
+    d.water.springs(c)
+    let shift = c.shift(c.lines[top].life)
+    let born = if c.playing { min(count.to_f64(), std.f64.ceil(c.lines[top].life.at(max(0.0, c.run_at - shift)) / each)).to_u64() } else { count }
+    if !first { for i in 0..count { d.x[i] += (d.home_x[i] - was_x[i]) * 0.86; d.y[i] += (d.home_y[i] - was_y[i]) * 0.86 } } // they go along with the chart, and lag a little
+    // A drop that is new begins on the line, on its own day.
+    for i in if first { old } else { d.born }..born { d.x[i] = (c.x_of(d.days[i].to_f64() + shift) / d.cell).to_f32(); d.y[i] = d.home_y[i] }
+    d.born = born
+    d.wake()
+}
+
+// Spilling
+
+/// Lets go of the chart: the stars of every repository fall into a jar of their own.
+pub fn Drops.spill(mut d: Drops, mut c: Chart) needs { Web } {
+    if !d.on() || c.count == 0 || d.spilled { return }
+    c.stop()
+    c.unpin()
+    c.leave()
+    c.spilled = true
+    d.spilled = true
+    d.air = FLIGHT
+    let totals = [c.lines[i].life.total for i in 0..c.count]
+    let all: f64 = 0.0
+    for t in totals { all += t }
+    d.each = d.stars(all)
+    let (jars, fullest) = (c.count.to_f64(), max(1.0, most(totals)) / d.each)
+    let gap = if c.count == 1 { 0.0 } else if d.w < 640.0 { 8.0 } else { 22.0 }
+    let (wide, floor) = ((d.w - gap * (jars - 1.0)) / jars, c.box.bottom - 4.0)
+    let cell = clamp(std.f64.sqrt(wide * floor * JAR * CROWD / fullest), 5.0, 13.0)
+    d.grid(d.w, d.h, cell)
+    d.ranges = []
+    for i in 0..c.count { d.add_line(c.lines[i]); let r = d.ranges[i].from; let to = d.ranges[i].to; d.places(c, i, r, to) }
+    d.x = d.home_x.clone()
+    d.y = d.home_y.clone()
+    d.open = zeros(d.open.len())
+    let (bottom, area) = ((floor / cell).to_u64(), std.f64.INFINITY)
+    let words = ""
+    for k in 0..c.count {
+        let start = k.to_f64() * (wide + gap)
+        let left = std.num.max(1, std.f64.ceil(start / cell).to_u64())
+        let right = std.num.min(d.wide - 1, std.num.max(left + 2, ((start + wide) / cell).to_u64()))
+        d.ranges[k].left = left
+        d.ranges[k].right = right
+        d.ranges[k].bottom = bottom
+        for row in 1..bottom { for column in left..right { d.open[row * d.wide + column] = 1.0 } }
+        area = min(area, (right - left).to_f64() * (bottom.to_f64() - 1.0))
+        for i in d.ranges[k].from..d.ranges[k].to {
+            let (x, y) = (clamp(d.x[i].to_f64(), 1.0, d.wide.to_f64() - 2.0), clamp(d.y[i].to_f64(), 1.0, bottom.to_f64() - 1.0))
+            d.x[i] = x.to_f32()
+            d.y[i] = y.to_f32()
+            d.u[i] = ((any(left.to_f64() + 0.3, right.to_f64() - 0.3) - x) / (FLIGHT * 0.97)).to_f32()
+            d.v[i] = (any(-26.0, -4.0) * 5.0 / cell).to_f32()
+        }
+    }
+    d.usual = max(CROWD * 0.6, fullest / (area * JAR))
+    for k in 0..c.count {
+        let r: view Range = d.ranges[k]
+        let (left, w, h) = (r.left.to_f64() * cell, (r.right - r.left).to_f64() * cell, bottom.to_f64() * cell)
+        words.push("<div class='jar' style='left:${px(left)};width:${px(w)};height:${px(h)};--level:${px(min(r.count.to_f64() / d.usual / w * cell * cell, h - 30.0))}'><b>${if d.w < 640.0 && c.count > 3 { short(r.total) } else { num(r.total) }}</b><span>${esc(c.names[k])}</span></div>")
+    }
+    d.jars.html(words)
+    c.host.mark("spilled", true)
+    d.took = 0.0
+    d.wake()
+}
+/// Every drop goes back to its place on the chart.
+pub fn Drops.gather(mut d: Drops, c: Chart) needs { Web } {
+    let (from, count): (u64, u64) = (0, 1)
+    for r in d.ranges { if r.repo == c.lines[c.top()].life.repo || r.from == 0 { from = r.from; count = r.to - r.from } }
+    let (x, y, by) = (std.mem.take(mut d.x), std.mem.take(mut d.y), (d.cell / 5.0).to_f32())
+    d.spilled = false
+    d.ranges = []
+    d.w = 0.0
+    d.cell = 5.0
+    d.sync(c)
+    for i in 0..d.x.len() { d.x[i] = x[from + i % count] * by; d.y[i] = y[from + i % count] * by }
+    d.jars.html("")
+    c.host.mark("spilled", false)
+    d.wake()
+}
+/// What the drops are, and how long moving them takes on this machine.
+pub fn Drops.words(d: Drops) -> str {
+    let count: u64 = 0
+    for r in d.ranges { count += r.count }
+    "${num(count.to_f64())} drops, ${if d.each == 1.0 { "one for each star" } else { "one for every ${num(d.each)} stars" }}. Blood moves them in ${fix(d.took, 1)} ms a frame."
+}
+
+// Moving
+
+/// The pointer moves over the stage, or comes down there.
+pub fn Drops.touch(mut d: Drops, c: Chart, e: El, down: bool) needs { Web } {
+    if !d.on() || d.w == 0.0 { return }
+    let b = c.stage.box()
+    let (x, y) = (Web.client_x(e) - b.x, Web.client_y(e) - b.y)
+    d.wake()
+    if down && !d.spilled {
+        shove(mut d.gu, mut d.gv, d.wide, d.high, x / d.cell, y / d.cell, 7.0, 0.0, 0.0, 70.0, true)
+        d.stirred = max(d.stirred, 70.0)
+        d.water.plunge(x, y, 13.0, 1.3, 7.0)
+        return
+    }
+    if down { Web.capture(d.canvas, Web.pointer_id(e)) }
+    d.hand.move_to(x, y, Web.time(e), true)
+    if d.spilled { return }
+    let speed = std.f64.hypot(d.hand.u, d.hand.v) / d.cell
+    if speed >= 2.0 {
+        let by = min(1.0, 95.0 / speed) / d.cell
+        shove(mut d.gu, mut d.gv, d.wide, d.high, x / d.cell, y / d.cell, 5.0, d.hand.u * by, d.hand.v * by, 0.5, false)
+        d.stirred = max(d.stirred, min(95.0, speed))
+    }
+    let (u, v) = (d.hand.u, d.hand.v)
+    d.water.push(x, y, u, v, 34.0)
+}
+
+/// A step, as long as `gap` seconds went by. Answers what to say about the drops, now and then.
+pub fn Drops.tick(mut d: Drops, c: Chart, passed: f64, gap: f64) -> str needs { Web } {
+    let (from, dt) = (now(), clamp(passed, 1.0 / 144.0, 1.0 / 40.0))
+    d.rest -= dt
+    let show = if d.spilled { d.pour(dt); true } else { d.stay(c, dt) }
+    d.took += (now() - from - d.took) * (if d.took > 0.0 { 0.06 } else { 1.0 })
+    if show { d.draw(c) }
+    // A machine that can't keep up gets fewer drops, each standing for more stars, and in the end ink that soon stands still.
+    d.slow = if gap > 0.034 { d.slow + 1.0 } else { max(0.0, d.slow - 0.5) }
+    if d.slow > 24.0 && !d.spilled {
+        d.slow = 0.0
+        if d.most > 12000.0 { d.most = max(12000.0, d.most / 2.0); d.sync(c) } else { d.tired = true; d.rest = min(d.rest, 1.0) }
+    }
+    d.told += dt
+    if d.spilled && d.told > 0.4 { d.told = 0.0; d.words() } else { "" }
+}
+priv fn Drops.stay(mut d: Drops, c: Chart, dt: f64) -> bool {
+    if d.ranges.is_empty() { d.awake = false; return false }
+    if d.stirred > 0.4 {
+        liquid.run_stir(mut d.gu, mut d.gv, mut d.old_u, mut d.old_v, d.open, d.full, d.wide.to_u32(), dt.to_f32(), std.f64.exp(-dt * 1.5).to_f32(), 8)
+        d.stirred *= std.f64.exp(-dt * 1.7)
+        if d.stirred <= 0.4 { d.stirred = 0.0; d.gu = zeros(d.gu.len()); d.gv = zeros(d.gv.len()) }
+    }
+    let far = liquid.run_drift(mut d.x, mut d.y, d.home_x, d.home_y, d.gu, d.gv, d.wide.to_u32(), dt.to_f32(), (1.0 - std.f64.exp(-dt * (if d.stirred > 0.0 { 3.4 } else { 7.0 }))).to_f32())
+    let calm = far <= 0.03 && d.stirred == 0.0 && c.lines[c.top()].drawn >= 1.0 && !c.awake
+    // Left alone, the ink runs at half the frames, and after a while it rests.
+    if d.rest > 0.0 { d.owed += dt }
+    d.awake = d.rest > 0.0 || !calm
+    if d.owed <= (if calm { 0.03 } else { 0.012 }) { return !calm }
+    d.rush += (1.0 - d.rush) * (1.0 - std.f64.exp(-d.owed * 0.9))
+    d.moved = max(0.0, d.moved - d.owed)
+    if d.moved > 0.0 { d.rush = 4.0 }
+    d.water.step(min(d.owed, 1.0 / 30.0), if d.moved > 0.0 { Way { flow: 1.0, keep: 0.000001 } } else { Way { flow: 7.0 * d.rush, keep: if c.playing { 0.4 } else { 0.9 } } })
+    d.owed = 0.0
+    true
+}
+priv fn Drops.pour(mut d: Drops, dt: f64) {
+    let (flying, h, by) = (d.air > 0.0, d.hand, d.cell)
+    d.air -= dt
+    for k in 0..d.ranges.len() {
+        let (a, b, left, right, bottom) = (d.ranges[k].from, d.ranges[k].to, d.ranges[k].left.to_f64(), d.ranges[k].right.to_f64(), d.ranges[k].bottom.to_f64())
+        let (left, right): (f64, f64) = if flying { (1.01, d.wide.to_f64() - 1.01) } else { (left + 0.01, right - 0.01) }
+        liquid.run_fall(mut d.x[a..b], mut d.y[a..b], mut d.u[a..b], mut d.v[a..b], dt.to_f32(), ((if flying { 340.0f64 } else { 900.0 }) / by).to_f32(), (h.x / by).to_f32(), (h.y / by).to_f32(), (h.u / by).to_f32(), (h.v / by).to_f32(), (if h.on { 46.0 / by } else { 0.01 }).to_f32(), left.to_f32(), 1.01, right.to_f32(), (bottom - 0.01).to_f32())
+    }
+    d.hand.calm(dt * 14.0 / 12.0)
+    if !flying { let usual = d.usual; d.flow(usual) }
+}
+
+// Showing
+
+priv fn Drops.color(d: Drops, c: Chart, k: u64) -> [f64; 3] { rgb(if d.ranges[k].repo == c.lines[c.top()].life.repo { c.ink.red } else { c.ink.tones[d.ranges[k].tone] }) }
+/// Where the drops are, or with `every` only one of so many.
+priv fn Drops.point_at(d: Drops, every: u32) needs { Web } { for i in 0u32..2 { Web.bind_buffer(d.gl, NUMBERS, d.buffers[i.to_u64()]); Web.enable_attribute(d.gl, i); Web.attribute_pointer(d.gl, i, 1, FLOAT, false, 4 * every, 0) } }
+priv fn Drops.dots(mut d: Drops, c: Chart, size: f64, alpha: f64, count: u64) needs { Web } {
+    let gl = d.gl
+    Web.use_program(gl, d.points.made)
+    d.points.two("box", d.w, d.h)
+    d.points.one("cell", d.cell)
+    d.points.one("size", max(1.0, size * d.ratio))
+    for k in 0..d.ranges.len() {
+        let t = d.color(c, k)
+        d.points.four("color", [t[0], t[1], t[2], alpha])
+        Web.draw_arrays(gl, 0, d.ranges[k].from.to_i32(), std.num.min(count, d.ranges[k].count).to_u32())
+    }
+}
+priv fn Drops.draw(mut d: Drops, c: Chart) needs { Web } {
+    let (gl, box, ratio, width, height) = (d.gl, c.box, d.ratio, std.f64.round(d.w * d.ratio), std.f64.round(d.h * d.ratio))
+    Web.bind_framebuffer(gl, TARGET, NONE)
+    Web.disable(gl, 0x0c11)
+    Web.viewport(gl, 0.0, 0.0, width, height)
+    Web.clear_color(gl, 0.0, 0.0, 0.0, 0.0)
+    Web.clear(gl, COLOR)
+    if d.ranges.is_empty() { return }
+    let count = d.ranges[d.ranges.len() - 1].to
+    for i in 0..2 { Web.bind_buffer(gl, NUMBERS, d.buffers[i]); Web.buffer_data(gl, NUMBERS, if i == 0 { d.x[0..count] } else { d.y[0..count] }, 0x88e0) }
+    d.point_at(1)
+    Web.enable(gl, BLEND)
+    Web.blend_function(gl, 1, 0x303)
+    if !d.spilled {
+        let (alpha, drawn) = (c.lines[c.top()].alpha, c.lines[c.top()].drawn)
+        // As much red whatever the number: many small drops, or a few bigger ones.
+        let visible = max(1.0, min(d.born.to_f64(), (c.now.high - c.now.low) / d.each))
+        let share = 0.085 * (box.right - box.left) * (box.bottom - box.top)
+        let size = clamp(std.f64.sqrt(share / visible), 1.0 / ratio, 3.4)
+        Web.enable(gl, 0x0c11)
+        Web.scissor(gl, std.f64.floor(box.left * ratio), std.f64.floor((d.h - box.bottom) * ratio), max(0.0, std.f64.ceil((box.right - box.left) * (1.0 - std.f64.pow(1.0 - drawn, 3.0)) * ratio)), std.f64.ceil(box.bottom * ratio))
+        // Where history goes on outside the view, the ink comes out of nothing, as the lines do.
+        let (first, last) = c.extent()
+        d.water.draw(c.ink, alpha, [box.left - 1.0, box.left + (if c.now.a > first + 0.5 { 56.0 } else { 0.0 }), box.right - (if c.now.b < last - 0.5 && !c.playing { 56.0 } else { 0.0 }), box.right + 1.0])
+        let born = d.born
+        d.dots(c, size * 0.7, clamp(share / (visible * size * size), 0.2, 0.85) * alpha * (if dark() { 0.3 } else { 0.16 }), born)
+        return
+    }
+    // Single drops first: the splashes. The body of the liquid covers the rest of them.
+    d.dots(c, clamp(std.f64.sqrt(d.cell * d.cell / d.usual * 0.5), 1.0 / ratio, 3.4), 0.8, count)
+    let solid = clamp(-d.air / 0.25, 0.0, 1.0)
+    if solid <= 0.0 { return }
+    let (every, reach, half_w, half_h) = (max(1.0, count.to_f64() / 45000.0).to_u32(), d.cell * 2.6, std.f64.ceil(d.w / 2.0), std.f64.ceil(d.h / 2.0)) // enough of them to know where the liquid is
+    Web.bind_framebuffer(gl, TARGET, d.target)
+    Web.viewport(gl, 0.0, 0.0, half_w, half_h)
+    Web.clear(gl, COLOR)
+    Web.use_program(gl, d.soft.made)
+    Web.blend_function(gl, 1, 1)
+    d.soft.two("box", d.w, d.h)
+    d.soft.one("cell", d.cell)
+    d.soft.one("size", reach)
+    d.soft.one("weight", d.cell * d.cell * every.to_f64() / d.usual * (3.0 / (std.f64.PI * reach * reach)))
+    d.point_at(every)
+    Web.draw_arrays(gl, 0, 0, count.to_u32() / every)
+    Web.bind_framebuffer(gl, TARGET, NONE)
+    Web.viewport(gl, 0.0, 0.0, width, height)
+    Web.use_program(gl, d.body.made)
+    Web.bind_texture(gl, PICTURE, d.texture)
+    Web.blend_function(gl, 1, 0x303)
+    d.body.two("texel", 1.0 / half_w, 1.0 / half_h)
+    d.body.one("shown", solid)
+    Web.enable(gl, 0x0c11)
+    for k in 0..d.ranges.len() {
+        let (left, right, up, t) = (d.ranges[k].left.to_f64() * d.cell, d.ranges[k].right.to_f64() * d.cell, d.h - d.ranges[k].bottom.to_f64() * d.cell, d.color(c, k))
+        Web.scissor(gl, std.f64.round(left * ratio), std.f64.round(up * ratio), std.f64.round((right - left) * ratio), height)
+        d.body.four("walls", [left / 2.0, right / 2.0, up / 2.0, reach / 2.0])
+        d.body.three("color", t)
+        Web.draw_arrays(gl, TRIANGLES, 0, 3)
+    }
+}
+
+// On the page
+
+pub fn App.ink_begin(mut app: App) needs { Web } {
+    if still() { return }
+    app.drops = Drops.under(app.chart)
+    app.chart.inked = app.drops.on()
+    app.dock.show("spill", app.drops.on())
+    if app.drops.on() { Web.observe(app.sights, app.drops.canvas) }
+}
+pub fn App.spilled(mut app: App, on: bool) needs { Web } {
+    app.dock.label("spill", if on { "Put back" } else { "Spill" }, if on { "chart" } else { "drop" })
+    app.chart.host.one("#stage-help").text(if on { "Drag through it" } else { stage_help() })
+}

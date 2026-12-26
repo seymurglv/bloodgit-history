@@ -29,6 +29,14 @@ priv fn put_pole(mut out: std.bytes.Bytes, pole: Space, c: Colors) {
     }
 }
 
+/// A number of tenths as short as it can be, apart from the one before it.
+priv fn put_tenths(mut out: std.bytes.Bytes, n: i64, first: bool) {
+    let far = if n < 0 { -n } else { n }
+    if n < 0 { out.push_byte('-') } else if !first { out.push_byte(' ') }
+    if far >= 10 || far == 0 { out.push_str("${far / 10}") }
+    if far % 10 != 0 { out.push_str(".${far % 10}") }
+}
+
 /// Words as shapes, because a picture on another site has no fonts of its own.
 priv fn put_words(mut out: std.bytes.Bytes, font: Font, text: str, x: f64, y: f64, size: f64, ink: str) {
     out.push_str("<path fill=\"$ink\" d=\"")
@@ -36,11 +44,17 @@ priv fn put_words(mut out: std.bytes.Bytes, font: Font, text: str, x: f64, y: f6
     for place in places_of(text) {
         let letter = font.letter(place)
         for line in letter.outline {
+            // From point to point in tenths, which is half as long as saying where each one is.
+            let (h, v, said): (i64, i64, u64) = (0, 0, 0)
             for i in 0..line.len() {
-                out.push_byte(if i == 0 { 'M' } else { 'L' })
-                put(mut out, at + line[i].0 * size)
-                out.push_byte(' ')
-                put(mut out, y - line[i].1 * size)
+                let (nh, nv) = (std.f64.round((at + line[i].0 * size) * 10.0).to_i64(), std.f64.round((y - line[i].1 * size) * 10.0).to_i64())
+                if i > 0 && nh == h && nv == v { continue }
+                if said < 2 { out.push_byte(if i == 0 { 'M' } else { 'l' }) }
+                put_tenths(mut out, nh - h, said < 2)
+                put_tenths(mut out, nv - v, false)
+                said += 1
+                h = nh
+                v = nv
             }
             out.push_byte('Z')
         }

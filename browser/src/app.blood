@@ -1,0 +1,605 @@
+/// The page as a whole: what happens in it, what it asks the server for, and how one gets from one address to another.
+/// Everything it knows between two events is in [[App]].
+namespace browser
+
+// What the browser tells about, by its place in this list.
+priv const EVENTS: [str; 17] = ["click", "pointerdown", "pointermove", "pointerup", "pointercancel", "pointerover", "pointerout", "keydown", "input", "change", "submit", "focusin", "focusout", "dblclick", "contextmenu", "dragstart", "scroll"]
+// And what else happens.
+pub const TOUCH: u32 = 17
+priv const RESIZE: u32 = 18
+priv const BACK: u32 = 19
+priv const STORAGE: u32 = 20
+priv const FRAME: u32 = 21
+priv const SIZED: u32 = 22
+priv const SEEN: u32 = 23
+pub const WHEEL: u32 = 24
+priv const FONTS: u32 = 26
+priv const NOTHING: u32 = 27
+priv const HIDDEN: u32 = 28
+pub const MESSAGE: u32 = 29
+/// From here on a number stands for something in `App.acts`.
+priv const ACTS: u32 = 100
+
+/// What went wrong, in the server's words.
+pub struct Trouble { code: str, message: str = "", repo: str = "" }
+/// Why a piece of work can't go on: an answer isn't there yet, or never will be.
+pub enum Stop { Wait, Trouble { of: Trouble } }
+
+priv enum Answer { Pending { wait: f64 }, Here { text: str }, Wrong { of: Trouble } }
+
+/// Something that waits for its time, or for the browser to be done with something.
+pub enum Act {
+    Response { path: str }, Body { path: str, ok: bool }, Lost { path: str }, Again { path: str },
+    Rest, Gone { el: El }, Words { el: El, text: str }, Say { el: El, text: str }, Picture { file: str, el: El }, Tumble, Clock, Grow, Turn, Work, Vigil, Leave, Filmed, Checked { token: str }, Left { token: str, status: u32, scopes: str },
+}
+
+/// Work on the page that needs answers of the server. It is done from its beginning each time one comes, until none is missing.
+@derive(Copy, Eq) pub enum Task { Page, Board, Look, Enter, Rise, Watch, Days, Luck, Pool, Place, List }
+/// `oops` is where the page says what went wrong, and `busy` the button that began it.
+pub struct Job { task: Task, text: str = "", names: Vec<str> = [], oops: El = NONE, busy: El = NONE }
+
+/// What stays from page to page.
+pub struct App {
+    main: El = NONE, floor: u32 = 0, still: bool = false, token: str = "",
+    address: str = "", path: str = "", query: Vec<(str, str)> = [], y: f64 = 0.0, picked: str = "",
+    answers: Map<str, Answer> = Map.new(), lives: Map<str, Life> = Map.new(),
+    jobs: Vec<Job> = [], acts: Vec<(u32, Act)> = [], next: u32 = ACTS, resting: u32 = 0,
+    framing: bool = false, last: f64 = 0.0, sizes: El = NONE, sights: El = NONE,
+    finder: El = NONE, follow: Followed = Followed {}, last_pick: str = "",
+    on: Page = Page {}, seek: Seek = Seek {}, chart: Chart = Chart {}, dock: Dock = Dock {}, drops: Drops = Drops {}, blocks: Blocks = Blocks {}, race: Race = Race {}, reader: Reader = Reader {}, key: Key = Key {},
+}
+/// What is there only as long as a page is. `page` is its name, and `failed` whether it shows a problem instead.
+pub struct Page {
+    line: El = NONE, lined: Vec<str> = [], undo: Vec<str> = [], example: bool = false, mates: Vec<str> = [], since: f64 = 0.0,
+    pressed: Option<(El, El, f64)> = .None, together: bool = false, tumble: Tumble = Tumble {}, vigil: Vigil = Vigil {}, sky: Sky = Sky {}, years: Years = Years {}, drips: Dripping = Dripping {}, pool: Pool = Pool {}, spots: Spots = Spots {},
+    slab: Slab = Slab {}, reel: Reel = Reel {}, top: Top = Top {}, curtain: Curtain = Curtain {}, map: StarMap = StarMap {},
+}
+
+// Beginning
+
+pub fn App.start() -> App needs { Web } {
+    let app = App {}
+    app.main = document().one("#app").keep()
+    app.still = root().has("data-still")
+    for el in document().all("script[data-of]") { app.answers.insert(el.attr("data-of"), Answer.Here { text: el.words() }) }
+    for i in 0..EVENTS.len() { Web.listen(document(), EVENTS[i], i.to_u32(), "{\"capture\":true}") }
+    document().on("visibilitychange", HIDDEN)
+    WORLD.on("resize", RESIZE)
+    WORLD.on("popstate", BACK)
+    WORLD.on("storage", STORAGE)
+    app.sizes = Web.resize_observer(WORLD, SIZED).keep()
+    app.sights = Web.sight_observer(WORLD, SEEN, "{\"threshold\":[0,0.3]}").keep()
+    Web.then(Web.ready(Web.fonts(document())), FONTS, NOTHING)
+    // The browser would restore the scroll before the page has its content, so each entry of the history keeps its own.
+    Web.set_restoration(Web.history(WORLD), "manual")
+    if said(Web.platform(Web.navigator(WORLD))).starts_with("Mac") { document().one("#find kbd").text("⌘K") }
+    name_theme()
+    app.finder_new()
+    if app.still { app.key_begin() }
+    app.floor = Web.kept(WORLD)
+    app.route()
+    app.settle()
+    app
+}
+
+// Asking the server
+
+/// The answer to an address of the API. Asks for it if nobody did yet.
+pub fn App.need(mut app: App, path: str) -> str needs { Web } fails { Stop } {
+    if app.still && !app.knows(path) { let text = app.worked_out(path)?; if text != "" { app.answers.insert(path.clone(), Answer.Here { text: move text }) } }
+    if !app.answers.contains_str(path) { app.answers.insert(path.clone(), Answer.Pending { wait: 700.0 }); app.ask(path) }
+    match app.answers.get_view_str(path) {
+        .Some(.Here { text }) => text.clone(),
+        .Some(.Wrong { of }) => fail .Trouble { of: of.clone() },
+        _ => fail .Wait,
+    }
+}
+pub fn App.knows(app: App, path: str) -> bool { app.answers.get_view_str(path) is .Some(.Here { .. }) }
+/// The same where the page can do without it: `""` if it can't be had.
+pub fn App.maybe(mut app: App, path: str) -> str needs { Web } fails { Stop } {
+    match try { app.need(path)? } { .Ok(text) => text.clone(), .Err(.Wait) => fail .Wait, .Err(_) => "" }
+}
+/// Asks for a repository unless it is known. Then it is in `app.lives`.
+pub fn App.know(mut app: App, name: str) needs { Web } fails { Stop } {
+    if !app.lives.contains_str(name) { let life = Life.read(app.need("repo/$name")?); app.lives.insert(name.clone(), move life) }
+}
+/// The same for several, all asked for at once. Those that can't be had are left out.
+pub fn App.know_all(mut app: App, names: [str]) needs { Web } fails { Stop } {
+    let missing = false
+    for name in names { if try { app.know(name)? } is .Err(.Wait) { missing = true } }
+    if missing { fail .Wait }
+}
+
+pub fn App.ask(mut app: App, path: str) needs { Web } {
+    let promise = Web.fetch(WORLD, "/-/${if app.still { bloodgit.still_name(path) } else { "api/$path" }}", "{}")
+    let (done, lost) = (app.act(.Response { path: path.clone() }), app.act(.Lost { path: path.clone() }))
+    Web.then(promise, done, lost)
+}
+pub fn App.answered(mut app: App, path: str, answer: str, ok: bool) needs { Web } {
+    let (code, message) = (text(part(answer, "error")), text(part(answer, "message")))
+    if code == "pending" { // the server is still reading GitHub
+        let wait = if app.answers.get_view_str(path) is .Some(.Pending { wait }) { wait } else { 700.0 }
+        app.answers.insert(path.clone(), Answer.Pending { wait: min(wait * 1.25, 3000.0) })
+        app.progress(message)
+        app.later(wait, .Again { path: path.clone() })
+        return
+    }
+    app.answers.insert(path.clone(), if ok { Answer.Here { text: answer.clone() } } else { Answer.Wrong { of: Trouble { code: move code, message: move message, repo: text(part(answer, "repo")) } } })
+    app.work()
+}
+
+// Work
+
+/// Begins some work, instead of the same kind that may still be waiting. What went wrong before is asked for again.
+pub fn App.begin(mut app: App, move job: Job) needs { Web } {
+    app.jobs.retain { j => j.task != job.task }
+    app.answers.retain { _, a => !(a is .Wrong { .. }) }
+    job.busy.set("aria-disabled", "true")
+    app.jobs.push(move job)
+    app.work()
+}
+pub fn App.work(mut app: App) needs { Web } {
+    let jobs = std.mem.take(mut app.jobs)
+    for job in move jobs {
+        let wrong: Option<Trouble> = try { app.do(job)?; .None } catch { Stop.Wait => { app.jobs.push(move job); continue }, Stop.Trouble { of } => .Some(of) }
+        job.busy.flag("aria-disabled", false)
+        if wrong is .Some(t) { app.failed(job, t) } else if job.task == .Page && app.y > 0.0 { Web.scroll_to(WORLD, "{\"top\":${fix(app.y, 0)}}"); app.y = 0.0 }
+    }
+}
+pub fn App.do(mut app: App, job: Job) needs { Web } fails { Stop } {
+    match job.task {
+        .Page => app.page_begin()?,
+        .Board => app.board(job.names)?,
+        .Look => app.look()?,
+        .Enter => app.entered(job)?,
+        .Rise => app.rise(job.text)?,
+        .Watch => app.watch()?,
+        .Days => app.days()?,
+        .Luck => app.luck()?,
+        .Pool => app.pool()?,
+        .Place => app.place(job.text)?,
+        .List => app.list()?,
+    }
+}
+pub fn App.failed(mut app: App, job: Job, t: Trouble) needs { Web } {
+    let words = explain(t).1
+    match job.task {
+        .Page => app.problem(t),
+        .Board => app.board_failed(job, t),
+        .Enter => { job.oops.text(words); app.seek.input.set("aria-invalid", "true") },
+        .List => app.main.one("[data-list]").html("<li class='failure' role='alert'>${esc(words)}</li>"),
+        _ => {}, // the page is whole without it
+    }
+}
+
+// Time
+
+/// Something to do when the browser calls with the number this answers with.
+pub fn App.act(mut app: App, move act: Act) -> u32 { app.next += 1; app.acts.push((app.next, move act)); app.next }
+pub fn App.later(mut app: App, ms: f64, move act: Act) needs { Web } { let _ = Web.timeout(WORLD, app.act(move act), ms) }
+
+pub fn App.frame(mut app: App, time: f64) needs { Web } {
+    let gap = if app.last > 0.0 { (time - app.last) / 1000.0 } else { 0.016 }
+    let dt = clamp(gap, 0.001, 0.05)
+    app.framing = false
+    app.last = time
+    if app.chart.awake { app.chart.tick(dt); app.drops.sync(app.chart) }
+    if app.drops.awake { let words = app.drops.tick(app.chart, dt, gap); if words != "" { app.chart.host.one("#stage-help").text(words) } }
+    if app.blocks.awake { app.blocks.tick(dt, gap) }
+    if app.on.vigil.awake { app.on.vigil.tick(dt) }
+    if app.on.years.awake { app.on.years.tick(dt) }
+    if app.on.pool.awake { app.on.pool.tick(dt) }
+    if app.on.spots.awake { app.on.spots.tick(dt) }
+    if app.on.reel.running { app.reel_tick(dt) }
+    if app.on.map.stale { app.map_draw(dt) }
+    if app.race.awake || app.race.playing { app.race_tick(dt) }
+    if app.race.film.on { app.film_tick(dt) }
+    if app.on.slab.awake { app.slab_tick(dt, gap) }
+    if !app.awake() { app.last = 0.0 }
+}
+pub fn App.awake(app: App) -> bool { app.chart.awake || app.drops.awake || app.blocks.awake || app.on.vigil.awake || app.on.years.awake || app.on.pool.awake || app.on.spots.awake || app.on.reel.running || app.on.map.stale || app.race.awake || app.race.film.on || app.on.slab.awake }
+
+/// After every event: what one part of the page did, the others hear of, and what moves goes on.
+pub fn App.settle(mut app: App) needs { Web } {
+    let news = app.chart.news
+    app.chart.news = News {}
+    if app.drops.spilled != app.chart.spilled { if app.drops.spilled { app.drops.gather(app.chart) }; app.spilled(app.chart.spilled) }
+    if news.play { app.played(app.chart.playing) }
+    if news.view || news.lead {
+        let lit = app.chart.lead.clone()
+        app.line_light(lit)
+        if !app.chart.playing { app.view_to_address() }
+        if app.blocks.on && app.page() != "repo" { app.redden() }
+    }
+    if app.awake() && !app.framing { app.framing = true; let _ = Web.frame(WORLD, FRAME) }
+}
+/// Names the button of the bar that starts and stops what moves.
+pub fn App.played(app: App, on: bool) needs { Web } { app.dock.label("play", if on { "Stop" } else { "Play" }, if on { "stop" } else { "play" }) }
+
+// Addresses
+
+/// The value of a name in the address.
+pub fn App.asks(app: App, name: str) -> str { for q in app.query { if q.0 == name { return q.1.clone() } }; "" }
+/// Which page it is: `home`, `top`, `map`, `random`, `compare`, `race`, or `repo` for every other address.
+pub fn App.page(app: App) -> str { if app.path == "/" { "home" } else if ["/top", "/map", "/random", "/compare", "/race"].any({ p => p == app.path }) { app.path[1..app.path.len()].clone() } else { "repo" } }
+
+/// Keeps what the reader chose in the address, so a reload or a shared link shows the same view.
+pub fn App.keep(mut app: App, choices: [(str, str)]) needs { Web } {
+    for c in choices {
+        app.query.retain { q => q.0 != c.0 }
+        if c.1 != "" { app.query.push((c.0.clone(), c.1.clone())) }
+    }
+    let search = joined(["${q.0}=${swap(swap(encoded(q.1), "%2F", "/"), "%2C", ",")}" for q in app.query], "&")
+    app.address = "${app.path}${when(search != "", "?$search")}"
+    app.write_state()
+}
+/// Writes the address, and how far down the page is, into the history.
+pub fn App.write_state(app: App) needs { Web } { Web.replace_state(Web.history(WORLD), "{\"y\":${fix(Web.scroll_y(WORLD), 0)},\"pick\":\"${app.picked}\"}", "", app.address) }
+
+pub fn App.route(mut app: App) needs { Web } {
+    let place = Web.location(WORLD)
+    let (path, search, state) = (said(Web.path(place)), said(Web.search(place)), said(Web.state(Web.history(WORLD))))
+    app.address = "$path$search"
+    app.path = path
+    while app.path.len() > 1 && app.path.ends_with("/") { app.path = app.path[0..app.path.len() - 1].clone() }
+    app.query = [(decoded(cut(pair, "=").0), decoded(swap(cut(pair, "=").1, "+", " "))) for pair in pieces(cut(search, "?").1, "&") if pair != ""]
+    app.y = number(part(state, "y"))
+    app.picked = text(part(state, "pick"))
+    app.blocks.end()
+    app.drops.end()
+    app.on.vigil.end()
+    app.on.years.end()
+    app.on.pool.end()
+    app.on.spots.end()
+    app.on.slab.end()
+    app.on.map.end()
+    app.film_end()
+    app.acts = []
+    app.jobs = []
+    app.reader.pictures = []
+    app.answers.retain { _, a => a is .Here { .. } }
+    app.on = Page {}
+    app.seek = Seek {}
+    app.chart = Chart {}
+    app.drops = Drops {}
+    app.blocks = Blocks {}
+    app.race = Race {}
+    app.dock = Dock {}
+    Web.disconnect(app.sizes)
+    Web.disconnect(app.sights)
+    Web.release(WORLD, app.floor)
+    let bar = document().one("body > .dock:not(.gone)")
+    if bar.is() { bar.mark("gone", true); app.later(400.0, .Gone { el: bar.keep() }) }
+    for link in document().all("nav a") { if link.attr("href") == app.path { link.set("aria-current", "page") } else { link.flag("aria-current", false) } }
+    app.begin(Job { task: .Page })
+}
+/// Opens an address of the site.
+pub fn App.go(mut app: App, to: str) needs { Web } {
+    app.write_state()
+    Web.push_state(Web.history(WORLD), "null", "", to)
+    if still() || !Web.has_view_transition(document()).is() { app.turn() } else { let _ = Web.view_transition(document(), app.act(.Turn)) }
+}
+pub fn App.turn(mut app: App) needs { Web } { app.route(); Web.scroll_to(WORLD, "{\"top\":0}"); app.main.focus() }
+
+/// The text before and after the first `mark`.
+pub fn cut(text: str, mark: str) -> (str, str) { let at = pieces(text, mark)[0].len(); (text[0..at].clone(), if at < text.len() { text[at + mark.len()..text.len()].clone() } else { "" }) }
+
+// The two themes
+
+priv fn name_theme() needs { Web } { let (button, other) = (document().one("#theme"), if dark() { "Light theme" } else { "Dark theme" }); button.set("aria-label", other); button.set("title", other) }
+pub fn App.theme(mut app: App) needs { Web } {
+    let next = if dark() { "light" } else { "dark" }
+    root().set("data-theme", next)
+    store("theme", next)
+    name_theme()
+    if app.chart.on { app.chart.recolor() }
+    app.blocks.repaint()
+    app.on.vigil.repaint()
+    app.on.years.repaint()
+    app.on.pool.repaint()
+    app.on.spots.repaint()
+    app.on.slab.repaint()
+    app.on.map.stale = app.on.map.on
+    app.race.awake = app.race.host.is()
+}
+
+// What happens
+
+pub fn App.on(mut app: App, what: u32, e: El) needs { Web } {
+    if what >= ACTS { app.acted(what, e) } else if what < 17 { let at = Web.target(e); app.event(what, e, at) } else {
+        match what {
+            FRAME => app.frame(Web.number_of(e)),
+            SIZED => app.sized(),
+            RESIZE => app.sized(),
+            SEEN => app.sighted(e),
+            FONTS => { app.glides(); if app.chart.on { app.chart.awake = true }; app.sky_place() },
+            MESSAGE => app.heard(said(Web.message(e))),
+            STORAGE => app.key_changed(),
+            WHEEL => app.chart.wheel(e),
+            TOUCH => { if app.blocks.carries() { Web.prevent(e) } },
+            HIDDEN => { let hidden = Web.is_hidden(document()); if hidden { app.race_play(false) }; app.film_waits(hidden) },
+            BACK => { let place = Web.location(WORLD); if app.address != "${said(Web.path(place))}${said(Web.search(place))}" { app.route() } },
+            _ => {},
+        }
+    }
+    app.settle()
+}
+pub fn App.sized(mut app: App) needs { Web } {
+    if app.chart.on { app.chart.measure() }
+    app.blocks.fit()
+    app.dock.fit()
+    app.on.vigil.fit()
+    app.on.years.fit()
+    app.on.slab.fit()
+    app.on.curtain.fit(mut app.on.slab)
+    app.on.map.fit()
+    app.race_fit()
+    app.sky_place()
+}
+pub fn App.sighted(mut app: App, entries: El) needs { Web } {
+    for i in 0..Web.length(entries) {
+        let entry = Web.entry(entries, i)
+        let seen = Web.intersects(entry)
+        if app.blocks.on && app.blocks.host.same(Web.target(entry)) { app.blocks.seen = seen; app.blocks.wake() }
+        if app.drops.canvas.same(Web.target(entry)) { app.drops.seen = seen; app.drops.wake() }
+        if app.on.slab.host.same(Web.target(entry)) { app.on.slab.seen = seen; app.on.slab.wake() }
+        if app.race.host.same(Web.target(entry)) { app.race_seen(Web.part_seen(entry) >= 0.3) }
+        if app.on.pool.water.same(Web.target(entry)) { app.on.pool.awake = seen }
+        if app.on.spots.canvas.same(Web.target(entry)) && seen && !app.on.spots.seen { app.on.spots.seen = true; app.on.spots.open() }
+    }
+}
+
+pub fn App.acted(mut app: App, what: u32, e: El) needs { Web } {
+    let .Some(i) = app.acts.find_index({ a => a.0 == what }) else { return }
+    let .Ok(act) = try { app.acts.swap_remove(i)? } else { return }
+    match act.1 {
+        .Response { path } => {
+            let ok = Web.status(e) < 400
+            if app.still && !ok && path.starts_with("repo/") { app.read(path); return }
+            let (done, lost) = (app.act(.Body { path: path.clone(), ok }), app.act(.Lost { path: path.clone() }))
+            Web.then(Web.read_text(e), done, lost)
+        },
+        .Body { path, ok } => app.answered(path, said(Web.text_of(e)), ok),
+        .Lost { path } => app.answered(path, "{\"error\":\"offline\"}", false),
+        .Again { path } => app.ask(path),
+        .Rest => { if app.resting == what { app.write_state() } },
+        .Gone { el } => Web.remove(el),
+        .Words { el, text } => el.text(text),
+        .Say { el, text } => app.say(el, text),
+        .Picture { file, el } => {
+            let files = Web.url(WORLD)
+            let url = said(Web.object_url(files, e))
+            download(url, file)
+            app.say(el, "Saved")
+        },
+        .Tumble => app.tumble(),
+        .Clock => app.drips(),
+        .Grow => app.blocks_grow(),
+        .Turn => app.turn(),
+        .Work => app.work(),
+        .Vigil => app.vigil_grow(),
+        .Filmed => app.filmed(e),
+        .Checked { token } => app.key_checked(token, e),
+        .Left { token, status, scopes } => app.key_left(token, status, scopes, said(Web.text_of(e))),
+        .Leave => { app.picked = ""; app.go_on("/random") },
+    }
+}
+/// Opens an address in place of the one that is there.
+pub fn App.go_on(mut app: App, to: str) needs { Web } { Web.replace_state(Web.history(WORLD), "null", "", to); app.route() }
+
+pub fn App.event(mut app: App, what: u32, e: El, at: El) needs { Web } {
+    if app.finder.holds(at) && what > 0 && what < 7 { return }
+    let stage = app.chart.on && app.chart.canvas.same(at)
+    match what {
+        0 => app.click(e, at),
+        1 => {
+            if at.up(".found ul, ul.found").is() { Web.prevent(e) } // keeps the focus in the field
+            if app.dock.shown != "" && !app.dock.host.holds(at) { app.dock.close(false) }
+            app.give_way(e, at)
+            if stage { app.chart.down(e) } else if app.chart.on && app.chart.map.holds(at) { app.chart.hold(e) }
+            if app.drops.on() && app.chart.stage.holds(at) { app.drops.touch(app.chart, e, true) }
+            if app.blocks.on { app.blocks.down(e, at) }
+            app.slab_hand(e, at, 1)
+        },
+        2 => {
+            if stage { app.chart.move_to(e) } else if app.chart.on { app.chart.drag(e) }
+            if app.drops.on() { if app.chart.stage.holds(at) { app.drops.touch(app.chart, e, false) } else { app.drops.hand.on = false } }
+            if app.blocks.on { app.blocks.move_to(e, at) }
+            app.slab_hand(e, at, 2)
+            if app.on.map.on { app.map_hand(e, app.on.map.canvas.same(at)) }
+            app.race_hand(e, at)
+            if app.on.pool.water.holds(at) { app.on.pool.touch(e) }
+            if app.on.years.on { app.twig(e, false) }
+            let row = at.up("[role=option]")
+            if row.is() { let i = day(cut(row.attr("data-do"), " ").1); if i != app.seek.active { app.seek_mark(i) } }
+        },
+        3 => app.lifted(e, at, stage, false),
+        4 => app.lifted(e, at, stage, true),
+        5 => { soak(e, at, false); app.over(e, at, true) },
+        6 => { soak(e, at, true); if stage && app.chart.brush is .None { app.chart.leave() }; app.over(e, at, false) },
+        7 => app.key(e, at),
+        8 => { if at.fits("[role=combobox]") { app.seek_in(at); app.seek_oops().text(""); at.flag("aria-invalid", false); app.begin(Job { task: .Look }) } else if at.fits("[type=range]") { app.ranged(at, false) } },
+        9 => { if at.fits("select") { app.tongue(at) } else if at.fits("[type=range]") { app.ranged(at, true) } },
+        10 => { Web.prevent(e); if at.has("data-key") { app.key_enter(); return }; app.seek_in(at.one("input")); app.enter() },
+        11 => { if at.fits("[role=combobox]") { app.seek_in(at) } },
+        12 => { if app.seek.input.same(at) { app.seek_close() } else if stage && app.chart.pinned is .None { app.chart.leave() } },
+        13 => { if stage { app.chart.unpin(); app.chart.fly_all() } },
+        14 => { if app.blocks.touched() { Web.prevent(e) } },
+        15 => { if app.blocks.on && app.blocks.host.holds(at) { Web.prevent(e) } },
+        _ => { if app.blocks.on { app.blocks.rest = 40.0; app.blocks.wake() }; app.resting = app.act(.Rest); let _ = Web.timeout(WORLD, app.resting, 200.0) },
+    }
+}
+pub fn App.lifted(mut app: App, e: El, at: El, stage: bool, lost: bool) needs { Web } {
+    if app.on.pressed is .Some(p) {
+        app.on.pressed = .None
+        let deep = p.2
+        Web.cancel(p.1)
+        let _ = Web.animate(p.0, "[{\"scale\":1},{\"scale\":$deep},{\"scale\":${1.0 + (1.0 - deep) * 0.55},\"offset\":0.3},{\"scale\":${1.0 - (1.0 - deep) * 0.2},\"offset\":0.6},{\"scale\":1}]", "{\"duration\":420,\"easing\":\"ease-in-out\"}")
+    }
+    if said(Web.pointer(e)) != "mouse" { app.drops.hand.on = false }
+    app.slab_hand(e, at, 3)
+    if app.chart.on { if stage { app.chart.up(e) }; app.chart.let_go() }
+    if app.blocks.on { app.blocks_up(e, lost) }
+}
+/// Whatever can be pressed gives way under the hand at once, and springs back a little too far when it is let go.
+pub fn App.give_way(mut app: App, e: El, at: El) needs { Web } {
+    let thing = at.up(".add, .wide, .red, .put, .shut, .icon, #find, .dock .bar button, .slip button, .sets button, .basket button, .chips li, .years button, .small")
+    if !thing.is() || thing.has("disabled") || Web.button(e) != 0 || still() { return }
+    let deep: f64 = if thing.fits(".small") { 0.975 } else { 0.9 }
+    app.on.pressed = .Some((thing.keep(), Web.animate(thing, "[{\"scale\":1},{\"scale\":$deep}]", "{\"duration\":70,\"easing\":\"ease-out\",\"fill\":\"forwards\"}").keep(), deep))
+}
+/// Tells a button where the pointer came in or left, so that its blood starts and ends there. While it is still on its way
+/// it keeps its place.
+priv fn soak(e: El, at: El, full: bool) needs { Web } {
+    if said(Web.pointer(e)) == "touch" { return }
+    let thing = at.up("button, .icon, .choose, .chips li")
+    while thing.is() && !thing.holds(Web.related(e)) {
+        let level = number(cut(thing.look("--soak"), "%").0)
+        if if full { level >= 99.0 } else { level <= 1.0 } {
+            let b = thing.box()
+            thing.css("--at-x", "${fix((Web.client_x(e) - b.x) / b.w * 100.0, 1)}%")
+            thing.css("--at-y", "${fix((Web.client_y(e) - b.y) / b.h * 100.0, 1)}%")
+        }
+        thing = Web.parent(thing).up("button, .icon, .choose, .chips li")
+    }
+}
+
+/// The pointer came over something, or with `on` false left it.
+pub fn App.over(mut app: App, e: El, at: El, on: bool) needs { Web } {
+    let (list, to) = (at.up(".rows"), Web.related(e))
+    if said(Web.pointer(e)) == "mouse" {
+        // One soft light for a whole list goes from row to row.
+        if !on && list.is() && !list.holds(to) { list.mark("lit", false) }
+        let row = at.up(".rows > li")
+        if on && row.is() {
+            let light = list.one(".light")
+            if !light.is() { light = list.add("i", "light"); light.set("aria-hidden", "true") }
+            if !Web.has_class(Web.classes(list), "lit") { list.mark("lit", true); light.css("transition", "none"); let _ = Web.offset_width(light) }
+            light.css("height", px(Web.offset_height(row)))
+            light.go(0.0, Web.offset_top(row))
+            let _ = Web.offset_width(light)
+            light.css("transition", "")
+        }
+        // A name lights its line.
+        if app.chart.on {
+            let name = at.up(".chips [data-repo], .ends [data-end]")
+            if on && name.is() { app.chart.hover("${name.attr("data-repo")}${name.attr("data-end")}") } else if !on && name.is() && !name.holds(to) { app.chart.hover("") }
+        }
+    }
+    app.told(if on { at } else { to })
+}
+
+pub fn App.key(mut app: App, e: El, at: El) needs { Web } {
+    if Web.composing(e) { return }
+    let (key, shift, command, body) = (said(Web.key(e)), Web.shift(e), Web.meta(e) || Web.ctrl(e), Web.body(document()))
+    let done = false
+    if command && !shift && !Web.alt(e) && like(key, "k") || key == "/" && !command && !at.up("input, textarea").is() {
+        let other = document().one("dialog[open]")
+        if !other.is() || other.same(app.finder) { app.finder_open(); done = true }
+    } else if at.fits("[role=combobox]") { app.seek_in(at); done = app.seek_key(key, shift) } else if app.chart.on && app.chart.canvas.same(at) && !command { done = app.chart.key(key, shift) } else if app.on.map.canvas.same(at) { done = app.map_key(key) } else if key == " " && app.race.host.is() && !still() && !at.up("button, a, input, textarea, dialog").is() { let on = app.race.playing; app.race_play(!on); done = true } else if at.has("data-edge") && (key == "ArrowLeft" || key == "ArrowRight") { app.chart.edge_key(at.attr("data-edge"), key); done = true } else if at.fits("[type=range]") { done = app.range_key(at, key) } else if shift && app.blocks.on { done = app.blocks_key(key, at) }
+    if !done && key == "Escape" && !document().one("dialog[open]").is() {
+        if app.dock.shown != "" { app.dock.close(true); done = true } else if app.blocks.on && app.blocks.open != "chart" && (app.blocks.host.holds(at) || at.same(body)) { app.choose("chart", true); done = true }
+    }
+    if done { Web.prevent(e) }
+}
+
+pub fn App.click(mut app: App, e: El, at: El) needs { Web } {
+    if app.blocks.on && app.blocks.host.holds(at) && app.blocks_click(e, at) { Web.prevent(e); return }
+    if app.days_click(e, at) { return }
+    let link = at.up("a[href]")
+    if link.is() {
+        let to = link.attr("href")
+        if Web.button(e) != 0 || Web.meta(e) || Web.ctrl(e) || shift_or_alt(e) || link.has("target") { return }
+        if to == "#app" { Web.prevent(e); app.main.focus(); return }
+        if !to.starts_with("/") || to.starts_with("/-/") { return }
+        Web.prevent(e)
+        if to != app.address { app.go(to) } else if to == "/random" { app.roll_again() }
+        return
+    }
+    if app.on.map.canvas.same(at) { app.map_click(e); return }
+    if app.race.canvas.same(at) { if !still() { let on = app.race.playing; app.race_play(!on) }; return }
+    if at.fits("dialog") { Web.close(at); return } // beside what is in it
+    if at.up("#theme").is() { app.theme(); return }
+    if at.up("#find").is() { app.finder_open(); return }
+    let chosen = at.up(".slip button")
+    if chosen.is() { app.slipped(chosen); return }
+    let button = at.up("[data-do]")
+    if button.is() { let (verb, what) = cut(button.attr("data-do"), " "); app.pressed(button, verb, what) } else if at.up("[data-end]").is() { app.chart.light(at.up("[data-end]").attr("data-end")) }
+}
+priv fn shift_or_alt(e: El) -> bool needs { Web } { Web.shift(e) || Web.alt(e) }
+
+/// One of a row of buttons, of which one is always on.
+pub fn App.slipped(mut app: App, button: El) needs { Web } {
+    let (group, value) = (button.up(".slip"), button.value())
+    if group.has("data-periods") { app.chart.period(value); return }
+    for other in group.all("button") { other.set("aria-pressed", "${other.same(button)}") }
+    glide(group)
+    match group.attr("data-slip") {
+        "share" => app.share_pane(value),
+        "period" => app.begin(Job { task: .Rise, text: value }),
+        "year" => app.show_days(value),
+        "span" => { app.on.sky.all = value == "all"; app.sky_place() },
+        "by" => app.rank(value),
+        "speed" => { app.race.speed = number(value) },
+        name => app.chart.set(name, value),
+    }
+}
+
+/// What every button does: `data-do` holds a word, and what it is about.
+pub fn App.pressed(mut app: App, button: El, verb: str, what: str) needs { Web } {
+    let day = day(cut(what, " ").0)
+    match verb {
+        "add" => app.line_open(),
+        "undo" => { let names = std.mem.take(mut app.on.undo); app.set_names(names, NONE) },
+        "light" => { if app.chart.on { app.chart.light(what) } },
+        "drop" => app.drop(what),
+        "set" => { app.choose("chart", false); let all = sets(); app.set_names(all[day.to_u64()].1, app.seek_oops()) },
+        "fit" => app.take_fit(day.to_u64()),
+        "pick" => app.pick(what),
+        "leave" => app.leave_for(what),
+        "align" => app.chart.set("align", if app.chart.aligned { "date" } else { "start" }),
+        "closer" => { if app.chart.pinned is .Some(d) { app.chart.fly(d.to_f64() - 15.0, d.to_f64() + 16.0); app.chart.pin(d) } },
+        "free" => { app.chart.unpin(); app.chart.canvas.focus() },
+        "whole" => app.chart.fly_all(),
+        "dock" => app.docked(button, what),
+        "png" => app.png(button),
+        "link" => app.to_clipboard(button, said(Web.href(Web.location(WORLD)))),
+        "copy" => app.to_clipboard(button, button.up("div:has(> code), .embed").one("code").words()),
+        "save" => app.save(button),
+        "share" => app.share(),
+        "close" => Web.close(button.up("dialog")),
+        "usual" => app.usual(),
+        "back" => app.choose("chart", true),
+        "put" => app.put_there(button, what),
+        "follow" => app.follow_this(button),
+        "unfollow" => { let _ = app.follow_turn(what, 0.0); app.begin(Job { task: .Watch }) },
+        "follow-all" => app.follow_all(),
+        "another" => app.roll(),
+        "roll" => app.roll_again(),
+        "again" => app.route(),
+        "jump" => { app.back(); app.chart.open_jump(day.to_u64()) },
+        "near" => app.near(day, number(cut(what, " ").1)),
+        "year" => app.show_year(day, button),
+        "month" => app.show_part(verb, button),
+        "daily" => app.show_part(verb, button),
+        "rush" => app.show_part(verb, button),
+        "peers" => { let names: Vec<str> = [app.chart.fixed.clone()]; for m in app.on.mates { if names.len() < MOST { names.push(m.clone()) } }; app.on.together = true; app.change(names) },
+        "pass" => { if app.race.on { app.race_seek(day.to_f64() + 1.0); app.see() } else { app.show_pass(cut(what, " ").1, day) } },
+        "key" | "key-new" | "key-gone" | "hush" => app.key_do(verb, what),
+        "film" => { let (address, file) = cut(what, " "); download(address, file); app.say(button, "Saved") },
+        "chase" => { app.back(); app.chart.unpin(); app.chart.light(what); let (_, end) = app.chart.extent(); app.chart.fly(end - 730.0, end) },
+        _ => {},
+    }
+}
+/// A button of the bar at the foot of a chart.
+pub fn App.docked(mut app: App, button: El, name: str) needs { Web } {
+    match name {
+        "close" => app.dock.close(true),
+        "view" => app.view_tray(),
+        "video" => app.film_begin(),
+        "play" => { if app.race.on { app.see(); let on = app.race.playing; app.race_play(!on) } else if app.on.reel.on { let on = app.on.reel.running; app.reel_run(!on) } else { app.play() } },
+        "spill" => { if app.chart.spilled { app.chart.gather() } else { app.see(); app.drops.spill(mut app.chart); app.spilled(true) } },
+        _ => {},
+    }
+}
+pub fn App.play(mut app: App) needs { Web } { if app.chart.on { if app.chart.playing { app.chart.stop() } else { app.see(); app.chart.play() } } }

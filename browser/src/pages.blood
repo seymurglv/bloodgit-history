@@ -1,0 +1,360 @@
+/// What stands on every page.
+namespace browser
+
+pub const MILES: [f64; 9] = [100.0, 1000.0, 5000.0, 10_000.0, 25_000.0, 50_000.0, 100_000.0, 250_000.0, 500_000.0]
+
+/// A block: its name, what it shows while it is small, and what when it is big. The first one on a page has no heading.
+priv fn block(name: str, title: str, words: str, face: str, large: str, more: str = "") -> str {
+    let inner = if name == "chart" { large.clone() } else { "<header><h2>$title</h2><p>$words $more</p><button type='button' class='shut' data-do='back' aria-label='Back to the chart'>${cross(12)}</button></header><div class='inner'>$large</div>" }
+    "<section class='block' data-block='$name'><div class='small'><button type='button' class='cover' aria-label='Open $title'></button><span class='ask-of'>$title</span><div class='face'>$face</div></div><div class='large' tabindex='-1' aria-label='$title'>$inner</div></section>"
+}
+/// What a block shows until it is known.
+priv fn soon() -> str { tile("…") }
+priv fn below(words: str) -> str needs { Web } { "<p class='floor'><span>${press()} a block to open it, drag it to move it${when(!still(), ", pull at the blood")}. $words</span><button type='button' class='quiet lined' data-do='usual' hidden>Put the blocks back</button></p>" }
+/// Writes the small side of a block.
+pub fn App.face(mut app: App, name: str, content: str) needs { Web } { app.main.one("[data-block=$name] .face").html(content); app.blocks_wrote(name) }
+pub fn App.inner(app: App, name: str) -> El needs { Web } { app.main.one("[data-block=$name] .inner") }
+
+/// How much a page bleeds: by the stars its repository got in 30 days, from one to 40,000.
+pub fn heat_of(l: Life) -> f64 { min(1.0, 0.12 + std.f64.log10(1.0 + l.now) / 4.6) }
+/// The best year of a repository, and which part of its pace last month still had.
+priv fn prime(l: Life) -> (i64, f64) {
+    let best = top_of([y.stars for y in l.years])
+    (l.years[best].year, if l.age() < 365.0 || l.years[best].stars == 0.0 { 1.0 } else { l.now * 365.0 / 30.0 / l.years[best].stars })
+}
+/// How far its blood has dried, up to 1: it begins where a month brings a fifth of what one of its best year did.
+pub fn dry_of(l: Life) -> f64 { clamp((0.2 - prime(l).1) / 0.17, 0.0, 1.0) }
+/// The heart of a page beats once a minute for every star a day its repository gets now.
+pub fn pulse_of(l: Life) -> f64 { min(150.0, std.f64.round(l.now / 30.0)) }
+
+/// Says from when the numbers are.
+pub fn App.source(app: App, day: i64) needs { Web } { document().one("#source").text("Star counts are GitHub's own, up to ${day_long(day)}.") }
+pub fn title(words: str) needs { Web } { Web.set_title(document(), if words == "" { "BloodGit History" } else { "$words · BloodGit History" }) }
+
+/// Work a page has begun with.
+pub fn App.page_begin(mut app: App) needs { Web } fails { Stop } {
+    title(match app.page() { "top" => "Top repositories", "random" => "Random repository", "compare" => "Compare", "race" => "Race", "map" => "Map", _ => "" })
+    match app.page() {
+        "home" => app.home(),
+        "compare" => app.compare(),
+        "repo" => app.repo(app.path[1..app.path.len()].clone(), false)?,
+        "random" => app.random()?,
+        "top" => app.top()?,
+        "map" => app.map_page()?,
+        "race" => app.race_page()?,
+        _ => fail .Trouble { of: Trouble { code: "bad_name" } },
+    }
+}
+
+/// The repositories in the address, without repeats.
+pub fn App.chosen(app: App, name: str, usual: [str]) -> Vec<str> {
+    if app.asks(name) == "" { return [u.clone() for u in usual] }
+    let names: Vec<str> = []
+    for text in pieces(app.asks(name), ",") { if repo_in(text) is .Some(repo) && !names.any({ n => like(n, repo) }) && names.len() < MOST { names.push(move repo) } }
+    names
+}
+
+// The front page
+
+pub fn App.home(mut app: App) needs { Web } {
+    title("")
+    Web.set_title(document(), "BloodGit History: the star history of any GitHub repository")
+    let guide = "The page of a project on GitHub begins with a file, README.md. This chart can stand in it${if app.still { "." } else { ", and keeps itself up to date." }}"
+    let readme = "<div class='readme'><figure><figcaption aria-hidden='true'><i></i>README.md</figcaption><div><b></b><span aria-hidden='true'></span><span aria-hidden='true'></span><img alt='' width='800' height='360'></div></figure>
+<div class='embed'><ol><li>Copy this line.</li><li>Open README.md in your project on GitHub and press the pencil.</li><li>Paste it, and save.</li></ol><code></code><div><button type='button' class='wide' data-do='copy'>Copy the line</button>${when(app.still, " <button type='button' class='wide' data-do='save'>Save picture</button>")}</div></div></div>"
+    let rising = "${slip("period", "Period", [("week", "7 days"), ("month", "30 days"), ("year", "Year")], "week")}<ol class='rows stars'></ol><p class='oops' role='alert'></p>"
+    let followed = "<p class='under' data-none>Nobody yet. Press Follow on the page of any repository, or begin with those on the chart.</p><ol class='rows stars'></ol><p class='after'><button type='button' class='quiet lined' data-do='follow-all' hidden></button></p><p class='oops' role='alert'></p>"
+    let luck = "<a class='meet' href='/random'><b data-name>…</b><span data-about></span><span data-line></span><span class='under' data-count></span></a><button type='button' class='wide' data-do='another'>Another one</button>"
+    let blocks = "${block("chart", "Stars", "", soon(), "<div data-board></div>")}${block("rising", "Rising", "Most new stars. ${press()} the plus to see one on the chart.", soon(), rising, "<a href='/top?by=week'>Full list</a>")}${block("pool", "Dripping now", "Each drop is one star. A repository drips as fast as its stars came last week.", soon(), "<div data-pool></div>")}${block("days", "Biggest days", "Every drop is the best day of one repository.", soon(), "", "<a href='/map'>All on one map</a>")}${block("luck", "A random one", "Nobody asked for it.", soon(), luck)}${block("followed", "You follow", "The stars they got since you were last here. The list stays in this browser.", soon(), followed)}${block("readme", "Show it on GitHub", guide, soon(), readme)}"
+    app.main.html("<div class='page plain home'><h1 class='opening'>The star history of any GitHub repository.</h1>${ask_form("Show", "<p class='sets'><span>or try</span>${sets_html()}</p>", "react, owner/name or GitHub link", "")}<div class='blocks'>$blocks</div>${below("The more stars last month brought to the red one, the more it bleeds.${when(!still(), " The heart under it beats with every star that drips in.")}")}</div>")
+    app.on.example = app.asks("repos") == ""
+    app.blocks_begin(0.6, 0.0, 0.0, false)
+    app.change(app.chosen("repos", sets()[0].1))
+    app.begin(Job { task: .Rise, text: "week" })
+    app.begin(Job { task: .Watch })
+    app.begin(Job { task: .Days })
+    app.begin(Job { task: .Pool })
+    app.roll()
+}
+
+/// What rises, with a button for each that puts it on the chart.
+pub fn App.rise(mut app: App, period: str) needs { Web } fails { Stop } {
+    let days = if period == "week" { 7.0 } else if period == "month" { 30.0 } else { 365.0 }
+    let rows = rows_of(part(app.need("top?by=gained&days=${num(days)}")?, "items"))
+    rows.truncate(8)
+    app.know_all([r.repo.clone() for r in rows])?
+    let list = app.main.one("[data-block=rising] ol")
+    app.main.one("[data-block=rising] header a").set("href", "/top?by=$period")
+    list.html(each(rows, { i, r => app.row(i, r.repo, r.description, "+${num(r.value)}", if days == 7.0 { 30.0 } else { days }, put(r.repo, "Show ${r.repo} on the chart")) }))
+    app.marks()
+    if period == "week" && rows.len() > 0 { app.face("rising", tile("+${short(rows[0].value)}", short_name(rows[0].repo), bars([(rows[i].value / rows[0].value, i == 0) for i in 0..rows.len()], "life"), "The most new stars in 7 days.")) }
+}
+pub fn App.row(app: App, i: u64, repo: str, about: str, gain: str, days: f64, button: str) -> str {
+    let (owner, name) = halves(esc(repo))
+    let spark = if app.lives.get_view_str(repo) is .Some(l) { l.spark(days) } else { "<span></span>" }
+    "<li style='--i:$i'><a href='/$owner/$name'><b>$name</b><span>${if about != "" { esc(about) } else { owner }}</span></a>$spark<span class='gain'>$gain</span>$button</li>"
+}
+/// Marks those that are on the chart, wherever they can be put on it.
+pub fn App.marks(app: App) needs { Web } { let names = app.names(); for b in app.main.all("[data-do^='put ']") { let repo = cut(b.attr("data-do"), " ").1; b.set("aria-pressed", "${names.any({ n => like(n, repo) })}") } }
+
+/// The chart changed: so does what the other blocks say about it.
+pub fn App.board_changed(mut app: App, first: bool) needs { Web } {
+    let names = app.chart.repos()
+    app.line_show(app.chart.lead)
+    match app.page() {
+        "home" => {
+            if !first {
+                app.on.example = false
+                let field = app.main.one(".ask input")
+                Web.set_value(field, "")
+                field.set("placeholder", "Add another to compare")
+                if finger() { Web.blur(field) } // its keyboard would hide the chart
+                app.choose("chart", false)
+            }
+            if !first { app.keep([("repos", listed_in(names))]) }
+            app.main.one(".ask .wide").text(if names.is_empty() || app.on.example { "Show" } else { "Add" })
+            if names.len() > 0 {
+                let (l, parts): (Life, Vec<(str, f64)>) = (app.chart.lines[0].life.clone(), [(app.chart.lines[i].life.repo.clone(), app.chart.lines[i].life.total) for i in 0..app.chart.count])
+                app.face("chart", tile(num(l.total), app.chart.names[0], mixed(app.chart, parts), "Back to the chart."))
+                app.face("readme", tile("One line", "to paste", "<svg class='page-of' viewBox='0 0 200 48' preserveAspectRatio='none' aria-hidden='true'><path d='M8 12h52M8 22h64M8 31h44'/><svg x='88' y='6' width='104' height='36' viewBox='0 0 600 120' preserveAspectRatio='none'><path class='run' d='${l.line(600.0, 116.0, 108.0, 100)}'/></svg></svg>", "The chart on the page of your project."))
+                let page = app.inner("readme")
+                page.one("img").set("alt", "Star history of ${l.repo} as it appears in a README")
+                app.picture(page.one("img"), "/${l.repo}.svg?theme=${root().attr("data-theme")}")
+                page.one("b").text(short_name(l.repo))
+                page.one("code").text(app.embed(l.repo))
+            }
+            app.offer()
+        },
+        "compare" => { if !first { app.keep([("repos", listed_in(names)), ("from", ""), ("to", "")]) }; app.compared() },
+        _ => { if !first { app.keep([("with", joined([names[i].clone() for i in 1..names.len()], ",")), ("from", ""), ("to", "")]) } },
+    }
+    app.marks()
+    if app.page() != "repo" { app.redden() }
+    app.blocks_fresh("chart", 500.0)
+    app.later(30.0, .Grow)
+    app.later(260.0, .Grow)
+}
+/// The lit repository is red in every block, as it is on the chart, and its last month says how much they bleed.
+pub fn App.redden(mut app: App) needs { Web } {
+    let host = app.main.one(".blocks")
+    for i in 1..MOST + 1 { host.css("--tone-$i", "") }
+    if app.chart.count == 0 { return }
+    let tone = app.chart.tone(app.chart.lead)
+    let own = tone[4..tone.len() - 1].clone()
+    host.css(own, "var(--red)")
+    app.blocks_heat(app.chart.lines[app.chart.top()].life.clone())
+}
+
+// A page of one repository
+
+pub fn App.repo(mut app: App, name: str, random: bool) needs { Web } fails { Stop } {
+    if pieces(name, "/").len() != 2 { fail .Trouble { of: Trouble { code: "bad_name" } } }
+    let .Some(asked) = repo_in(name) else { fail .Trouble { of: Trouble { code: "bad_name" } } }
+    let l = Life.read(app.need("repo/$asked")?)
+    app.source(l.as_of)
+    if l.repo != asked && !random { app.path = "/${l.repo}"; app.keep([]) } // another case, or renamed on GitHub
+    title("${l.repo} star history")
+    let ((owner, own), repo) = (halves(esc(l.repo)), esc(l.repo))
+    let on = app.follows(l.repo)
+    let links = "${when(random, "<button type='button' class='wide red' data-do='roll'>Another one</button>")}${when(l.total > 0.0, "<button type='button' class='quiet' data-do='follow' aria-pressed='$on'>${if on { "Following" } else { "Follow" }}</button><button type='button' class='quiet' data-do='share'>Share</button>")}"
+    let home = if safe(l.homepage) { "<a href='${esc(l.homepage)}' rel='nofollow noopener'>${esc(site_of(l.homepage))}</a>" } else { "" }
+    let meta = "${when(l.language != "", "<a href='/top?language=${encoded(l.language)}'>${esc(l.language)}</a>")}${when(l.license != "", "<span>${esc(l.license)}</span>")}<a href='https://github.com/$repo'>GitHub</a>$home"
+    let who = "<div class='who'><h1 style='--word:${longest_word(repo)}'><span>$owner/</span><wbr>$own</h1><p class='links'>$links</p><div class='about'><p>${if l.description != "" { esc(l.description) } else { "It has no description on GitHub." }}</p><p class='meta'>$meta</p></div></div>"
+    if l.total == 0.0 { app.main.html("<div class='page plain'>$who<p>No stars yet. The first one will show up here.</p></div>"); return }
+
+    let jumps = if l.jumps.is_empty() { "<p class='under'>${if l.too_young { "Too young to tell which days are unusual." } else { "It grew evenly: no day had four times its usual stars." }}</p>" } else {
+        "<ol class='rows jumps'>${each(l.jumps, { i, j => "<li style='--i:$i'><button type='button' data-do='jump $i'><span>${days_of(j.from, j.to)}</span><span class='wet-bar'><i style='width:${fix(max(1.5, j.stars / l.jumps[0].stars * 100.0), 1)}%'></i></span><b>+${num(j.stars)}</b><span>${if j.release != "" { esc(j.release) } else if j.from < l.releases_since { "older releases not read" } else { "" }}</span></button>${posts(j)}</li>" })}</ol>" }
+    let miles = ""
+    for m in MILES { if l.sums.find_index({ s => s >= m }) is .Some(at) && at > 0 { miles = "<li><button type='button' data-do='near ${l.start + at.to_i64()} 60'><b>${num(m)}</b><span>${day_long(l.start + at.to_i64())}</span><span>day ${num(at.to_f64() + 1.0)}</span></button></li>$miles" } }
+    let topics = when(l.topics.len() > 0, "<div><dt>Topics</dt><dd class='topics'>${each(l.topics, { _, t => "<a href='https://github.com/topics/${encoded(t)}'>${esc(t)}</a>" })}</dd></div>")
+    let facts = "<dl class='facts'>${when(l.license != "", "<div><dt>Licence</dt><dd>${esc(l.license)}</dd></div>")}${if l.hub is .Some(h) { "<div><dt>Forks</dt><dd>${num(h.forks)}</dd></div>" } else { "" }}$topics</dl>"
+    let tabs: Vec<(str, str)> = [("", "All years")]
+    for year in year_of(l.start)..=year_of(l.end() - 1) { tabs.push(("$year", "$year")) }
+    let days = "${slip("year", "Year", tabs, "")}<div class='family'></div><div class='calendar' hidden></div><p class='under' data-tell>&nbsp;</p>${glance(l, ["moment", "rush"])}"
+    let bleeds = if dry_of(l) > 0.15 { "Its blood is drying: last month brought ${if prime(l).1 < 0.01 { "less than 1" } else { num(prime(l).1 * 100.0) }}% of what a month of ${prime(l).0} did." } else { "The more stars last month brought, the more it bleeds.${when(!still() && pulse_of(l) > 0.0, " Its heart beats ${num(pulse_of(l))} times a minute, once for every star it gets a day.")}" }
+    let way = if l.goal is .Some(g) { "On the way to ${short(g.stars)}" } else { "Milestones" }
+    let blocks = "${block("chart", "Stars", "", face_of(l, "chart"), "<div data-board></div>")}${block("growth", "Last 30 days", "Counted day by day.", face_of(l, "growth"), glance(l, ["growing", "yearly", "releases"]))}${block("goal", way, "How long each round number took.", face_of(l, "goal"), "${glance(l, ["next"])}${when(miles != "", "<h3>Behind it</h3><ol class='rows miles'>$miles</ol>")}")}${block("jumps", "Jumps", "Days with at least four times the usual stars. What stands beside one came out near it, which is not proof that it was the cause.", face_of(l, "jumps"), jumps)}${block("place", "Among the others", "Of the repositories tracked here, not all of GitHub.", face_of(l, "place"), "")}${block("days", "Every day", "One vessel: a branch for every year, a twig for every month, as thick as the stars it brought.", face_of(l, "days"), days)}${block("project", "The project", "What GitHub says about it.", face_of(l, "project"), "${glance(l, ["alive", "made"])}$facts")}"
+    app.main.html("<div class='page plain repo'>$who<div class='blocks'>$blocks</div>${below(bleeds)}</div>${app.share_html(repo)}")
+    let _ = app.news(l.repo, l.total)
+    app.chart.fixed = l.repo.clone()
+    app.chart.lead = l.repo.clone()
+    app.blocks_begin(heat_of(l), dry_of(l), pulse_of(l), random)
+    app.days_begin(l)
+    let names: Vec<str> = [l.repo.clone()]
+    if app.asks("with") != "" { for n in app.chosen("with", []) { if !like(n, l.repo) && names.len() < MOST { names.push(n.clone()) } } }
+    app.change(names)
+    app.begin(Job { task: .Place, text: l.repo.clone() })
+}
+/// What people on Hacker News said around a jump.
+priv fn posts(j: Jump) -> str {
+    when(j.posts.len() > 0, "<ul class='posts'>${each(j.posts, { _, p => "<li><a href='${if safe(p.url) { esc(p.url) } else { "#" }}' rel='nofollow noopener' title='${esc(p.title)}'>${esc(p.title)}</a><span>Hacker News, ${day_long(p.day)}, ${plural(p.points, "point")}, ${plural(p.comments, "comment")}</span></li>" })}</ul>")
+}
+/// Whether an address from GitHub may be linked.
+priv fn safe(url: str) -> bool { let low = lower(url); low.starts_with("https://") || low.starts_with("http://") }
+priv fn site_of(url: str) -> str { let host = cut(cut(url, "//").1, "/").0; if host.starts_with("www.") { host[4..host.len()].clone() } else { host } }
+
+pub fn App.place(mut app: App, name: str) needs { Web } fails { Stop } {
+    let place = app.maybe("place/$name")?
+    if place == "" { return }
+    let l = Life.read(app.need("repo/$name")?)
+    app.face("place", place_face(place))
+    app.inner("place").html(place_html(place, l))
+    app.on.mates = [r.repo.clone() for r in rows_of(part(place, "peers"))]
+    app.marks()
+}
+/// Everything on this page is about its own repository, by date.
+pub fn App.back(mut app: App) needs { Web } {
+    app.choose("chart", false)
+    if app.chart.aligned { app.chart.set("align", "date") }
+    if app.page() == "repo" && app.chart.lead != app.chart.fixed { let own = app.chart.fixed.clone(); app.chart.light(own) }
+    app.see()
+}
+/// Brings the chart back when it is out of sight.
+pub fn App.see(app: App) needs { Web } {
+    let box = (if app.race.on { app.main.one("[data-track]") } else { app.chart.stage }).box()
+    let under = box.y + box.h + 96.0 - Web.inner_height(WORLD) // the dock lies over the foot of the window
+    let by = if under > 0.0 { min(under, box.y - 72.0) } else if box.y < 60.0 { box.y - 90.0 } else { 0.0 }
+    if by != 0.0 { Web.scroll_by(WORLD, "{\"top\":${fix(by, 0)},\"behavior\":\"${if still() { "auto" } else { "smooth" }}\"}") }
+}
+pub fn App.near(mut app: App, day: i64, side: f64) needs { Web } { app.back(); app.chart.fly(day.to_f64() - side, day.to_f64() + side + 1.0); app.chart.pin(day) }
+/// What an answer in a big block leads to on the chart.
+pub fn App.show_part(mut app: App, what: str, button: El) needs { Web } {
+    app.back()
+    app.chart.unpin()
+    app.light_of(button)
+    if app.page() != "repo" { return }
+    let l = app.chart.lines[0].life.clone()
+    if !app.chart.daily { app.chart.set("mode", "daily") }
+    if what == "month" { app.chart.fly(l.end().to_f64() - 365.0, l.end().to_f64()) }
+    if what == "daily" { app.chart.fly_all() }
+    if what == "rush" && l.rush is .Some(r) { app.chart.fly(r.from.to_f64() - 70.0, r.to.to_f64() + 130.0) }
+}
+/// In Compare an answer leads to its repository.
+pub fn App.light_of(mut app: App, button: El) needs { Web } { let repo = button.up("[data-of-repo]").attr("data-of-repo"); if repo != "" { app.chart.light(repo) } }
+pub fn App.show_pass(mut app: App, by: str, day: i64) needs { Web } { app.back(); app.chart.light(by); app.chart.fly(day.to_f64() - 180.0, day.to_f64() + 180.0); app.chart.pin(day) }
+pub fn App.show_year(mut app: App, year: i64, button: El) needs { Web } {
+    app.back()
+    app.light_of(button)
+    app.chart.unpin()
+    let (a, b) = app.chart.extent()
+    app.chart.fly(max(a, day_in(year).to_f64()), min(b, day_in(year + 1).to_f64()))
+}
+
+// Compare
+
+pub fn App.compare(mut app: App) needs { Web } {
+    title("Compare")
+    let blocks = "${block("chart", "Stars", "", soon(), "<div data-board></div>")}${block("month", "Last 30 days", "Is each of them growing, and when will it have its next round number?", soon(), "")}${block("days", "Best day", "What one day brought, and whether it was one big moment or steady work.", soon(), "")}${block("side", "Side by side", "The best of each row stands out. Where more isn’t better, nothing does.", soon(), "")}${block("years", "Whose year was it?", "Of all new stars that year, how many went to each.", soon(), "")}${block("passed", "Overtakes", "Who passed whom, and who is about to. A lead counts once it has lasted a week.", soon(), "")}${block("project", "The projects", "What GitHub says about them.", soon(), "")}"
+    app.main.html("<div class='page plain compare'><h1 class='opening'>Compare up to five repositories.</h1><div class='blocks'>$blocks</div>${below("The more stars last month brought to the red one, the more it bleeds.${when(!still(), " Its heart beats once a minute for every star it gets a day.")}")}</div>")
+    app.blocks_begin(0.6, 0.0, 60.0, false)
+    app.change(app.chosen("repos", ["denoland/deno", "sveltejs/svelte", "oven-sh/bun"]))
+}
+/// Everything the blocks say about those on the chart.
+pub fn App.compared(mut app: App) needs { Web } {
+    let names = app.chart.names.clone()
+    title(if app.chart.count > 0 { joined(names, " / ") } else { "Compare" })
+    if app.chart.count == 0 { return }
+    for f in compared_faces(app.chart) { app.face(f.0, f.1) }
+    for f in compared_blocks(app.chart) { app.inner(f.0).html(f.1) }
+    app.tell("${press()} a year to see it on the chart.")
+}
+/// The small sides: who has the most of something.
+priv fn compared_faces(c: Chart) -> Vec<(str, str)> {
+    let lives = [c.lines[i].life.clone() for i in 0..c.count]
+    let (all, months, days, year) = ([l.total for l in lives], [l.now for l in lives], [l.best for l in lives], last_year(c))
+    let (won, rows) = wins(c)
+    let (first, stars, sum) = (top_of(won), stars_in(c, year), 0.0f64)
+    for s in stars { sum += s }
+    let side = if rows == 0.0 { tile("Alone", "", "", "Add another to compare with.") } else if [0u8 for n in won if n == won[first]].len() > 1 { tile("A tie", "${num(won[first])} of ${num(rows)} each", vials(c, won), "Measures of growth and work.") } else { tile(c.names[first], "best in ${num(won[first])} of ${num(rows)}", vials(c, won), "Measures of growth and work.") }
+    [("chart", leader(c, all, "", "Back to the chart.")), ("month", leader(c, months, "+", if c.count > 1 { "The most new stars of them." } else { "New stars." })), ("days", leader(c, days, "+", "On ${day_long(lives[top_of(days)].best_day)}.")),
+        ("project", leader(c, [if l.hub is .Some(h) { h.commits } else { 0.0f64 } for l in lives], "", "The most commits in a year.", true)), ("side", side), ("passed", passed_face(c)),
+        ("years", tile(c.names[top_of(stars)], "${percent(most(stars) / max(1.0, sum))} of $year", mixed(c, [(lives[i].repo.clone(), stars[i] / max(1.0, sum)) for i in 0..stars.len()]), "Of their new stars this year."))]
+}
+priv fn passed_face(c: Chart) -> str {
+    let (n, m) = (c.overtakes.len(), c.chases.len())
+    if n == 0 && m == 0 { return tile("Nobody", "", "", "No lead here ever changed.") }
+    if n == 0 { let next: view Pass = c.chases[0]; return tile(c.name_of(next.passer), "may pass ${c.name_of(next.passed)}", vials(c, [c.lines[i].life.total for i in 0..c.count]), "${between(next.day, next.to)}, an estimate.") }
+    let last: view Pass = c.overtakes[n - 1]
+    let more = if m > 0 { ". Next: ${c.name_of(c.chases[0].passer)} passes ${c.name_of(c.chases[0].passed)}, maybe." } else if n > 1 { ", the last of $n." } else { ", the only one." }
+    tile(c.name_of(last.passer), "passed ${c.name_of(last.passed)}", mixed(c, [(last.passer.clone(), 0.53), (last.passed.clone(), 0.47)]), "${day_long(last.day)}$more")
+}
+priv fn leader(c: Chart, values: [f64], sign: str, words: str, whole: bool = false) -> str { let i = top_of(values); tile(c.names[i], "$sign${if whole { num(values[i]) } else { short(values[i]) }}", vials(c, values), words) }
+/// And the big ones.
+priv fn compared_blocks(c: Chart) -> Vec<(str, str)> {
+    [("month", several(c, ["growing", "next"])), ("days", several(c, ["moment", "rush"])), ("project", several(c, ["alive", "made"])), ("side", table(c)), ("years", shares(c)), ("passed", passed_html([c.lines[i].life.clone() for i in 0..c.count], c.overtakes, c.chases))]
+}
+/// Writes a line that explains what the pointer is on, in the open block.
+pub fn App.tell(app: App, words: str) needs { Web } { app.main.one("[data-tell]").text(words) }
+
+/// Who passed whom among `lives`, and who is about to.
+pub fn passed_html(lives: [Life], passes: [Pass], chases: [Pass]) -> str {
+    if lives.len() < 2 { return "<p class='under'>Add another repository to see who passed whom.</p>" }
+    let names = names_of([l.repo.clone() for l in lives])
+    let coming = each(chases, { _, c => "<li><button type='button' data-do='chase ${esc(c.passer)}'><span><b>${esc(name_in(names, lives, c.passer))}</b> may pass ${esc(name_in(names, lives, c.passed))}</span><span>${between(c.day, c.to)}</span><span>${num(c.stars)} to go</span></button></li>" })
+    let past = each(passes, { _, o => "<li><button type='button' data-do='pass ${o.day} ${esc(o.passer)}'><span><b>${esc(name_in(names, lives, o.passer))}</b> passed ${esc(name_in(names, lives, o.passed))}</span><span>${day_long(o.day)}</span><span>at ${num(o.stars)}</span></button></li>" })
+    // GitHub's dates begin on day 15675, 1 December 2012. Before it only two early repositories could have met.
+    let early = [l.repo.clone() for l in lives if l.start < 15675]
+    let undated = joined([l.repo.clone() for l in lives if l.start < 15675 && l.undated], ", ")
+    "${when(coming != "", "<h3>Coming <span>An estimate, if stars keep coming as in the last 30, 90 or 365 days</span></h3><ol class='rows passed coming'>$coming</ol>")}${when(coming != "" && past != "", "<h3>So far</h3>")}${if past != "" { "<ol class='rows passed'>$past</ol>" } else { "<p class='under'>Nobody here has passed another and stayed ahead for a week.</p>" }}${when(early.len() > 1 && undated != "", "<p class='under'>GitHub has no dates for the first stars of ${esc(undated)}, so overtakes before December 2012 are not listed.</p>")}"
+}
+priv fn name_in(names: [str], lives: [Life], repo: str) -> str { for i in 0..names.len() { if lives[i].repo == repo { return names[i].clone() } }; repo.clone() }
+
+// How the address asks for the chart to be, and what writes it back.
+
+pub fn App.view_from_address(mut app: App) needs { Web } {
+    if app.page() == "home" { return }
+    if app.asks("scale") == "log" { app.chart.set("scale", "log") }
+    if app.asks("show") == "daily" { app.chart.set("mode", "daily") }
+    if app.asks("align") == "start" && app.chart.count > 1 { app.chart.set("align", "start") } else if day_from(app.asks("from")) is .Some(a) && day_from(app.asks("to")) is .Some(b) { app.chart.fly(a.to_f64(), b.to_f64()) }
+    if app.page() == "repo" && day_from(app.asks("day")) is .Some(day) && day >= app.chart.lines[0].life.start && day < app.chart.lines[0].life.end() { app.chart.fly(day.to_f64() - 30.0, day.to_f64() + 31.0); app.chart.pin(day) }
+}
+pub fn App.view_to_address(mut app: App) needs { Web } {
+    if app.page() == "home" { return }
+    let (from, to) = if app.chart.aligned { ("", "") } else if app.chart.span() is .Some(s) { (day_iso(s.0), day_iso(s.1)) } else { ("", "") }
+    app.keep([("align", when(app.chart.aligned, "start")), ("scale", when(app.chart.log, "log")), ("show", when(app.chart.daily, "daily")), ("from", from), ("to", to), ("day", "")])
+}
+
+// When something goes wrong
+
+/// What to say about it: a heading and a sentence.
+pub fn explain(t: Trouble) -> (str, str) {
+    match t.code {
+        "not_found" => ("No such repository", "GitHub has no public repository${when(t.repo != "", " ${t.repo}")} here. Check the spelling: it is owner/name."),
+        "bad_name" => ("That is not a repository name", "Type it as owner/name, for example oven-sh/bun."),
+        "rate_limited" => ("GitHub wants a break", "${if t.message != "" { t.message.clone() } else { "The hourly limit of requests to GitHub is used up." }} Repositories already read still work."),
+        "not_here" => ("Not on this site", "This site runs without GitHub right now and does not have ${if t.repo != "" { t.repo.clone() } else { "this repository" }}. The field suggests the ones it has as you type."),
+        "bad_token" => ("GitHub does not accept the token", "It has expired or was deleted. Repositories already read still work."),
+        "busy" => ("A queue has formed", "Too many histories are being read right now. Try again in a minute."),
+        "offline" => ("No connection", "The server did not answer. Check your connection and try again."),
+        _ => ("The history did not load", "Something went wrong while reading it. Try again."),
+    }
+}
+/// A chart that can't be drawn: the one that was there stays, and the page says why.
+pub fn App.board_failed(mut app: App, job: Job, t: Trouble) needs { Web } {
+    let (words, host, page) = (explain(t).1, app.main.one("[data-board]"), app.page())
+    host.flag("aria-busy", false)
+    if app.chart.on { job.oops.text(words); job.busy.again("no"); return }
+    let rest = [n.clone() for n in job.names if !like(n, t.repo)]
+    if page == "repo" || page == "random" { if job.names.len() > 1 { app.change([job.names[0].clone()]) } else { app.problem(t) }; return }
+    if page == "compare" && (rest.is_empty() || rest.len() == job.names.len()) { app.problem(t); return }
+    host.html("<p class='failure' role='alert'>${esc(words)} <a href='${if page == "home" { "/" } else { "/compare?repos=${listed_in(rest)}" }}'>${if page == "home" { "Show an example" } else { "Go on without it" }}</a></p>")
+    if page == "compare" { for small in app.main.all(".block:not([data-block=chart])") { small.flag("hidden", true) } }
+}
+/// The page that says so.
+pub fn App.problem(mut app: App, t: Trouble) needs { Web } {
+    let (head, words) = explain(t)
+    title(head)
+    let again = !["not_found", "bad_name", "not_here"].any({ c => c == t.code })
+    app.main.html("<div class='page plain problem'><h1>$head</h1><p class='under'>${esc(words)}</p>${ask_form("Show history", "", "owner/name", t.repo)}<p class='links'>${when(app.still && (t.code == "bad_token" || t.code == "rate_limited"), "<button type='button' class='wide' data-do='key'>${if app.token != "" { "Change the token" } else { "Add your GitHub token" }}</button>")}<a href='/top'>Top repositories</a><a href='/random'>A random one</a>${when(again, "<button type='button' class='quiet' data-do='again'>Try again</button>")}</p></div>")
+    app.vigil_begin(app.main.one(".problem"), false)
+}
+/// While the first answers are on their way.
+pub fn App.waiting(mut app: App, words: str) needs { Web } {
+    app.main.html("<div class='waiting' role='status'><h2>${esc(words)}</h2><div class='pulse'></div><p class='mute' data-progress></p></div>")
+    app.vigil_begin(app.main.one(".waiting"), true)
+}
+/// The server is still reading GitHub, and says how far it is.
+pub fn App.progress(mut app: App, words: str) needs { Web } {
+    let line = app.main.one("[data-progress]")
+    if line.is() { line.text(words); app.vigil_come(words) } else { for j in app.jobs { if j.task == .Board { j.oops.text(words) } } }
+}

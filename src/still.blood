@@ -1,0 +1,109 @@
+/// The site without a server: every page, picture and answer written into files once, for a host that only hands out
+/// files. What isn't among them, the visitor's own browser reads from GitHub (`engine/`).
+namespace bloodgit
+
+/// A build: the folders with the repositories and the interface, the address the site will have, and where it goes.
+pub struct Build { data: str, web: str, origin: str, out: str }
+
+/// The file that holds the answer to an address of the API, in signs that every host takes as they are.
+pub fn still_name(ask: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in std.bytes.of_str(ask) { out.push_byte(if c == '?' || c == '&' { '/' } else if c == '=' { '-' } else if c == '%' { '_' } else if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    "api/${std.bytes.Bytes.into_str_lossy(move out)}.json"
+}
+
+/// The languages a ranking can be limited to, as an address takes them, and none.
+priv fn limits(entries: [Entry]) -> Vec<str> {
+    let out: Vec<str> = [""]
+    for t in tongues(entries, 30) { let one = "&language="; std.enc.push_percent(mut one, t.name, .Component); out.push(one) }
+    out
+}
+
+priv fn put_file(out: str, name: str, body: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(out, name)
+    std.sys.Fs.make_dir_all(path[0..path.rfind("/") ?? 0])?
+    std.sys.Fs.write(path, body.to_vec())?
+}
+
+/// Writes what this address answers into a file. A page or picture that can't be made stops the build.
+priv fn keep_answer(out: str, address: str, name: str) needs { http.App, std.sys.Fs } fails { Error, std.sys.IoError } {
+    let answer = http.call_req(http.TestReq.get(address))
+    if answer.status != 200 { fail .BadData { reason: "$address: ${answer.status}" } }
+    put_file(out, name, answer.body)?
+}
+
+/// Every `of`-th repository from `part` on, with its page, its pictures and its answers.
+priv fn write_part(b: Build, part: u64, of: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { Error, std.sys.IoError, std.Malformed, BadFont } {
+    let (origin, out) = (b.origin.clone(), b.out.clone())
+    let library = Library.new()?
+    load_records(b.data, mut library.shelf)?
+    let assets = Assets { web: b.web.clone(), template: still_template(b.web)?, fonts: Fonts.read(std.path.join(b.web, "fonts"))?, origin: origin.clone() }
+    let entries = [e.clone() for e in library.shelf.entries()]
+    let shared = std.sync.Shared.new_mutex(move library)
+    defer std.sync.Shared.release_mutex(move shared)
+    provide { Offline, Site(shared, assets) } {
+        for i in 0..entries.len() {
+            if i % of != part { continue }
+            let e = entries[i]
+            let repo = e.repo.to_str()
+            for (address, name) in [("", ".html"), (".png", ".png"), (".svg", ".svg"), (".svg?theme=light", ".light.svg")] { keep_answer(out, "/$repo$address", "$repo$name")? }
+            let names = e.aliases.clone()
+            names.push(repo.clone())
+            for ask in ["repo", "place"] { for name in names { keep_answer(out, "/-/api/$ask/$repo", "-/${still_name("$ask/$name")}")? } }
+        }
+        if part > 0 { return }
+        for page in ["", "top", "map", "random", "compare", "race"] { keep_answer(out, "/$page", "${if page == "" { "index" } else { page }}.html")? }
+        // The page of any other repository finds out the rest by itself.
+        for page in ["any", "404"] { put_file(out, "$page.html", std.bytes.of_str(assets.template.fill(origin, Page { title: "BloodGit History", description: "The star history of any GitHub repository.", path: "", image: "/oven-sh/bun.png" })))? }
+        for ask in ["field", "languages", "eras?most=10"] { keep_answer(out, "/-/api/$ask", "-/${still_name(ask)}")? }
+        for order in ["by=stars", "by=day", "by=gained&days=7", "by=gained&days=30", "by=gained&days=365"] { for only in limits(entries) { keep_answer(out, "/-/api/top?$order$only", "-/${still_name("top?$order$only")}")? } }
+        put_file(out, "-/${still_name("names")}", std.bytes.of_str(names_json(entries)))?
+        put_file(out, "-/${still_name("picks")}", std.bytes.of_str("{\"items\":${std.json.encode([name.clone() for name in PICKS if entries.any({ e => e.repo.to_str() == name })])}}"))?
+        if origin == "" { return }
+        // What search engines read first.
+        let listed = ["/", "/top", "/map", "/random", "/compare", "/race"]
+        let urls = ""
+        for path in listed { urls.push("<url><loc>$origin$path</loc></url>\n") }
+        for e in entries { urls.push("<url><loc>$origin/${e.repo.to_str()}</loc></url>\n") }
+        put_file(out, "sitemap.xml", std.bytes.of_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n$urls</urlset>\n"))?
+        put_file(out, "robots.txt", std.bytes.of_str("User-agent: *\nAllow: /\nSitemap: $origin/sitemap.xml\n"))?
+    }
+}
+
+/// The page says that nobody stands behind it, so the interface knows where to look for answers.
+priv fn still_template(web: str) -> Template needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Template.parse(std.text.replace(std.sys.Fs.read_text(std.path.join(web, "index.html"))?, "<html ", "<html data-still "))
+}
+
+/// Everything that isn't about one repository.
+priv fn write_files(web: str, out: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["", "fonts"] {
+        for file in std.sys.Fs.list(std.path.join(web, folder))? {
+            let from = std.path.join(std.path.join(web, folder), file.name)
+            if file.kind == .File && file.name != "index.html" { put_file(out, std.path.join(std.path.join("-/web", folder), file.name), std.sys.Fs.read(from)?)? }
+        }
+    }
+}
+
+/// Says what went wrong, if something did.
+priv fn whether(move done: Result<(), str>) -> bool needs { std.sys.Stdio } { if done is .Err(why) { std.sys.Stdio.eprintln("bloodgit-history: $why"); false } else { true } }
+
+priv fn try_part(b: Build, part: u64, of: u64) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    try { write_part(b, part, of)?; .Ok(()) } catch {
+        std.sys.IoError { path, kind } => .Err("$path: ${kind.message()}"),
+        std.Malformed { .. } => .Err("index.html is not UTF-8"),
+        BadFont { reason } => .Err("the poster fonts can't be used: $reason"),
+        e => .Err(e.full_text()),
+    }
+}
+
+/// Writes the whole site.
+pub fn write_site(b: Build) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    let good = whether(try { write_files(b.web, b.out)?; .Ok(()) } catch { std.sys.IoError { path, kind } => .Err("$path: ${kind.message()}") })
+    let threads: u64 = 8
+    scope {
+        let parts = [fork { try_part(b, i, threads) } for i in 0..threads]
+        for part in move parts { good = whether(std.tasks.Task.join_ok(move part)) && good }
+    }
+    good
+}

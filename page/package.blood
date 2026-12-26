@@ -1,0 +1,6 @@
+Package {
+    name: "page"
+    version: "0.1.0"
+    ffi: Ffi { symbols: ["start", "event"], common: Link { ld_flags: ["--allow-undefined"] } }
+    deps: [Dep { name: "browser", source: .Path { path: "../browser" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }]
+}

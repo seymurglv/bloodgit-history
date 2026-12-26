@@ -1,0 +1,276 @@
+/// Drops that open in water as ink does: a star for each on the front page, and the biggest days there.
+namespace browser
+
+priv const WEEK: f64 = 604800.0
+priv const NAMED: u64 = 7
+priv const LEVEL: f64 = 96.0 // where the water begins
+priv const SPEED: f64 = 900.0 // how fast a drop gets faster
+
+/// The light on a wet drop, for [[bead]].
+pub fn gloss() -> El needs { Web } {
+    let sheen = Web.create(document(), "canvas")
+    Web.set_width(sheen, 96.0)
+    Web.set_height(sheen, 96.0)
+    let p = Web.context(sheen, "2d", "{}")
+    let light = Web.radial(p, 31.0, 33.0, 0.0, 48.0, 48.0, 50.0)
+    for (at, tone) in [(0.0f64, "255 255 255 / .6"), (0.24, "255 255 255 / .12"), (0.55, "0 0 0 / 0"), (1.0, "0 0 0 / .42")] { Web.stop(light, at, "rgb($tone)") }
+    Web.set_fill_with(p, light)
+    Web.arc(p, 48.0, 48.0, 48.0, 0.0, 7.0)
+    Web.fill(p)
+    sheen.keep()
+}
+/// A wet drop: round below, drawn out above by `tail`, with light on it.
+pub fn bead(p: El, sheen: El, x: f64, y: f64, r: f64, tail: f64, color: str) needs { Web } {
+    Web.begin(p)
+    Web.arc(p, x, y, r, -0.25, std.f64.PI + 0.25)
+    Web.bend_to(p, x - r * 0.45, y - r * 1.1, x, y - r - tail)
+    Web.bend_to(p, x + r * 0.45, y - r * 1.1, x + r * 0.97, y - r * 0.25)
+    Web.set_fill(p, color)
+    Web.fill(p)
+    if r >= 1.6 { Web.draw(p, sheen, x - r, y - r, r * 2.0, r * 2.0) }
+}
+
+// Dripping now
+
+/// What fell since the page was opened, at the pace of last week.
+pub struct Dripping { items: Vec<(str, f64)> = [], rate: f64 = 0.0, fallen: f64 = 0.0, was: f64 = 0.0 }
+
+pub fn App.pool(mut app: App) needs { Web } fails { Stop } {
+    let items = [(r.repo.clone(), r.value) for r in rows_of(part(app.need("top?by=gained&days=7")?, "items")) if r.value > 0.0]
+    if items.is_empty() { return }
+    let all: f64 = 0.0
+    for i in items { all += i.1 }
+    app.on.drips = Dripping { items: move items, rate: all / WEEK, was: now() }
+    app.dripped()
+    if app.blocks.open == "pool" { app.opened("pool") }
+    app.later(250.0, .Clock)
+}
+priv fn App.dripped(mut app: App) needs { Web } {
+    let (n, rate) = (std.f64.floor(app.on.drips.fallen), app.on.drips.rate)
+    app.face("pool", tile(num(n), if n == 1.0 { "star since you came" } else { "stars since you came" }, "<span class='tube' data-full='${fix(n % 100.0 / 100.0, 2)}' aria-hidden='true'><i style='--w:${num(n % 100.0)}%'></i></span>", "At last week's pace: one every ${if rate > 1.0 { "second" } else { "${num(1.0 / rate)} s" }}."))
+}
+pub fn App.drips(mut app: App) needs { Web } {
+    let (time, before) = (now(), std.f64.floor(app.on.drips.fallen))
+    app.on.drips.fallen += (time - app.on.drips.was) / 1000.0 * app.on.drips.rate
+    app.on.drips.was = time
+    app.later(250.0, .Clock)
+    let n = std.f64.floor(app.on.drips.fallen)
+    if n == before { return }
+    let small = app.main.one("[data-block=pool] .face")
+    small.one(".says").html("${num(n)} <small>star${if n == 1.0 { "" } else { "s" }} since you came</small>")
+    let tube = small.one(".tube")
+    tube.set("data-full", fix(n % 100.0 / 100.0, 2))
+    tube.one("i").css("--w", "${num(n % 100.0)}%")
+    app.shed("pool")
+}
+/// A block became the big one.
+pub fn App.opened(mut app: App, name: str) needs { Web } {
+    app.on.pool.end()
+    app.on.pool = Pool {}
+    if name == "pool" && app.on.drips.items.len() > 0 { app.on.pool = Pool.new(app.main.one("[data-pool]"), app.on.drips); if app.on.pool.water.is() { Web.observe(app.sights, app.on.pool.water) } }
+    if name == "days" { app.on.spots.open() }
+}
+
+/// `full` is how much of its next drop is there, and `x` where it hangs, if there is room.
+@derive(Copy)
+priv struct Source { every: f64, full: f64, x: f64 = -1.0 }
+@derive(Copy) priv struct Falling { x: f64, y: f64, u: f64, v: f64, r: f64 }
+
+/// The fastest repositories side by side. Each lets one drop fall for every star, at the average pace of its last week.
+/// The first ones have their names above them, the others drip in between.
+pub struct Pool {
+    awake: bool = false, host: El = NONE, water: El = NONE, deep: El = NONE, canvas: El = NONE, gl: El = NONE, sheen: El = NONE, ink: Water = Water {}, colors: Ink = Ink {}, links: Vec<El> = [], hand: Hand = Hand {},
+    sources: Vec<Source> = [], drops: Vec<Falling> = [], sparks: Vec<Falling> = [], trails: Vec<Falling> = [], waves: Vec<f64> = [], speeds: Vec<f64> = [], w: f64 = 0.0, h: f64 = 0.0, ratio: f64 = 1.0, last: f64 = 0.0, time: f64 = 0.0, count: f64 = 0.0,
+}
+pub fn Pool.new(host: El, drips: Dripping) -> Pool needs { Web } {
+    let wait = [WEEK / i.1 for i in drips.items]
+    let names = each(drips.items, { i, d => when(i < NAMED, "<a href='/${esc(d.0)}'><b>${esc(short_name(d.0))}</b><span>a star every ${if wait[i] < 90.0 { "${num(wait[i])} s" } else { "${num(wait[i] / 60.0)} min" }}</span></a>") })
+    host.html("<div class='drippers'>$names</div><div class='water'><canvas></canvas><canvas></canvas></div><p class='fallen'></p>")
+    if still() { Web.parent(host).mark("still", true); return Pool {} }
+    let water = host.one(".water").keep()
+    let pool = Pool { host: host.keep(), water, deep: Web.first(water).keep(), canvas: Web.last(water).keep(), sheen: gloss(), colors: Ink.of(host), links: [l.keep() for l in host.all(".drippers a")], last: now(), count: std.f64.floor(drips.fallen) }
+    // Nobody knows the moment of a star, only the pace, so each begins somewhere on the way to its next one; the named ones soon.
+    for i in 0..wait.len() { pool.sources.push(Source { every: wait[i], full: if i < NAMED { 1.0 - min(0.9, (0.5 + (i * 3 % NAMED).to_f64() * 0.7) / wait[i]) } else { any(0.0, 1.0) } }) }
+    pool.gl = Web.context(pool.deep, "webgl2", "{\"alpha\":true,\"premultipliedAlpha\":true,\"antialias\":false}").keep()
+    if pool.gl.is() { pool.ink = Water.new(pool.gl, max(5.0, Web.client_width(water) / 240.0)) } // without it the drops only make rings
+    pool.tell()
+    pool
+}
+pub fn Pool.end(p: Pool) needs { Web } { give_back(p.deep, p.gl) }
+pub fn Pool.repaint(mut p: Pool) needs { Web } { if p.host.is() { p.colors = Ink.of(p.host) } }
+priv fn Pool.tell(p: Pool) needs { Web } { p.host.one(".fallen").html("<span>${num(p.count)}</span> star${if p.count == 1.0 { "" } else { "s" }} at that pace since you opened this page") }
+pub fn Pool.touch(mut p: Pool, e: El) needs { Web } {
+    let b = p.water.box()
+    let (x, y, last) = (Web.client_x(e) - b.x, Web.client_y(e) - b.y, p.hand)
+    p.hand = Hand { x, y, time: Web.time(e), on: true }
+    if !last.on || p.hand.time - last.time > 120.0 { return }
+    let dt = max(4.0, p.hand.time - last.time) / 1000.0
+    let (u, v) = (clamp((x - last.x) / dt, -900.0, 900.0), clamp((y - last.y) / dt, -900.0, 900.0))
+    if p.gl.is() { p.ink.push(x, y - LEVEL, u, v, 46.0) }
+    if std.f64.abs(y - LEVEL) < 30.0 { p.push(x, clamp(v * 0.004, -2.0, 2.0), 20.0) }
+}
+/// Pushes the surface down around x.
+priv fn Pool.push(mut p: Pool, x: f64, force: f64, wide: f64) { for i in 1..p.waves.len() { let off = i.to_f64() * 4.0 - x; if std.f64.abs(off) <= wide { p.speeds[i] += force * std.f64.cos(off / wide * 1.57) } } }
+priv fn Pool.measure(mut p: Pool) needs { Web } {
+    let (w, h) = (Web.client_width(p.water), Web.client_height(p.water))
+    if w == p.w && h == p.h { return }
+    p.w = w
+    p.h = h
+    p.ratio = min(2.0, Web.pixel_ratio(WORLD))
+    for (canvas, high) in [(p.canvas, h), (p.deep, h - LEVEL)] { Web.set_width(canvas, std.f64.round(w * p.ratio)); Web.set_height(canvas, std.f64.round(high * p.ratio)) }
+    p.waves = Vec.filled((w / 4.0).to_u64() + 2, 0.0)
+    p.speeds = Vec.filled((w / 4.0).to_u64() + 2, 0.0)
+    if p.gl.is() { p.ink.size(w, h - LEVEL) }
+    // The named ones drip under their names, the others where there is room.
+    let (left, taken): (f64, Vec<f64>) = (p.water.box().x, [])
+    for i in 0..p.sources.len() {
+        let x = -1.0
+        if i < p.links.len() { let b = p.links[i].box(); if b.w > 0.0 { x = b.x - left + 5.0 } } else {
+            for n in 1..12 { let there = (i.to_f64() * 0.618 + n.to_f64() * 0.271) % 1.0 * w; if x < 0.0 && there > 12.0 && there < w - 12.0 && !taken.any({ t => std.f64.abs(t - there) < 26.0 }) { x = there } }
+        }
+        p.sources[i].x = x
+        if x >= 0.0 { taken.push(x) }
+    }
+}
+pub fn Pool.tick(mut p: Pool, dt: f64) needs { Web } {
+    p.measure()
+    if p.w == 0.0 { return }
+    let q = Web.context(p.canvas, "2d", "{}")
+    let (red, sheen) = (p.colors.red.clone(), p.sheen)
+    Web.transform(q, p.ratio, 0.0, 0.0, p.ratio, 0.0, 0.0)
+    Web.clear_rect(q, 0.0, 0.0, p.w, p.h)
+    // Each drop fills until the next star is due, then lets go.
+    let passed = (now() - p.last) / 1000.0 // also counts the time out of sight
+    p.last = now()
+    let before = p.count
+    for i in 0..p.sources.len() {
+        let (x, named) = (p.sources[i].x, i < NAMED)
+        if x < 0.0 { continue }
+        p.sources[i].full += passed / p.sources[i].every
+        if p.sources[i].full >= 1.0 {
+            p.count += std.f64.floor(p.sources[i].full)
+            p.sources[i].full = p.sources[i].full % 1.0
+            if passed < 1.0 {
+                p.drops.push(Falling { x, y: 13.0, u: 0.0, v: 20.0, r: if named { 4.6 } else { 3.2 } })
+                if named { let _ = Web.animate(p.links[i].one("b"), "[{\"color\":\"$red\"},{}]", "900") }
+            }
+        }
+        // Under the pointer or the focus a name's own drop is bigger, to show which one it is.
+        let (full, held): (f64, f64) = (p.sources[i].full, if named && p.links[i].fits(":hover, :focus") { 1.6 } else { 0.0 })
+        let r = (if named { 4.4 } else { 3.0 }) * (0.3 + 0.7 * std.f64.pow(full, 0.7)) + held
+        let long = std.f64.pow(full, 4.0)
+        Web.set_alpha(q, if named { 1.0 } else { 0.55 + 0.45 * full })
+        bead(q, sheen, x, 4.0 + r + 5.0 * long, r, r * 0.9 + 3.0 * long, red)
+        Web.set_alpha(q, 1.0)
+    }
+    if p.count != before { p.tell() }
+    let (drops, sparks) = (std.mem.take(mut p.drops), std.mem.take(mut p.sparks))
+    for d in move drops {
+        d.v += SPEED * dt
+        d.y += d.v * dt
+        bead(q, sheen, d.x, min(d.y, LEVEL), d.r, min(14.0, 3.0 + d.v * 0.02), red)
+        if d.y < LEVEL { p.drops.push(d); continue }
+        p.push(d.x, d.r * 1.1, 12.0)
+        if p.gl.is() { p.ink.plunge(d.x, d.r + 7.0, d.r * 3.2, 1.5, 34.0); p.trails.push(Falling { x: d.x, y: 0.3, u: 0.0, v: 0.0, r: d.r }) }
+        for _ in 0..4 { p.sparks.push(Falling { x: d.x, y: LEVEL - 2.0, u: any(-60.0, 60.0), v: any(-150.0, -60.0), r: any(0.7, 1.6) }) }
+    }
+    for s in move sparks {
+        s.v += SPEED * dt
+        s.x += s.u * dt
+        s.y += s.v * dt
+        bead(q, sheen, s.x, s.y, s.r, 0.0, red)
+        if s.v > 0.0 && s.y > LEVEL { p.push(s.x, s.r * 0.4, 6.0) } else { p.sparks.push(s) }
+    }
+    // Springs side by side carry the rings away.
+    let n = p.waves.len()
+    for _ in 0..2 {
+        for i in 0..n { p.speeds[i] = (p.speeds[i] + (p.waves[if i > 0 { i - 1 } else { i }] + p.waves[std.num.min(i + 1, n - 1)] - 2.0 * p.waves[i]) * 0.24 - p.waves[i] * 0.004) * 0.988 }
+        for i in 0..n { p.waves[i] = clamp(p.waves[i] + p.speeds[i] * 0.5, -16.0, 16.0) }
+    }
+    p.time += dt
+    Web.begin(q)
+    for i in 0..n { Web.line_to(q, i.to_f64() * 4.0, LEVEL + p.waves[i] + std.f64.sin(i.to_f64() * 0.044 + p.time * 0.7) * 0.9) }
+    Web.set_stroke(q, p.colors.axis)
+    Web.set_line(q, 1.0)
+    Web.stroke(q)
+    if !p.gl.is() { return }
+    // What fell in goes on under the surface.
+    for t in mut p.trails { t.y -= dt }
+    for t in p.trails.clone() { p.ink.plunge(t.x + any(-1.0, 1.0), 5.0, t.r * 1.3, dt * 9.0, dt * 60.0) }
+    p.trails.retain { t => t.y > 0.0 }
+    p.ink.step(clamp(dt, 1.0 / 120.0, 1.0 / 30.0), Way { keep: 0.94, weight: 34.0, calm: 0.62, swirl: 15.0, fall: 0.5 })
+    p.ink.alone(p.ratio, p.colors, 1.15)
+}
+/// All there is in a canvas of its own.
+priv fn Water.alone(mut a: Water, ratio: f64, colors: Ink, strong: f64) needs { Web } {
+    Web.viewport(a.gl, 0.0, 0.0, std.f64.round(a.w * ratio), std.f64.round(a.h * ratio))
+    Web.clear_color(a.gl, 0.0, 0.0, 0.0, 0.0)
+    Web.clear(a.gl, COLOR)
+    let end = a.w + 1.0
+    a.draw(colors, strong, [-2.0, -1.0, end, end + 1.0])
+}
+
+// The biggest days: drops seen from above. They land, open as ink does on wet paper, and dry. Nothing moves after that.
+
+priv const DRY: f64 = 2.2 // seconds until all is
+priv const ROOM: f64 = 28.0 // around the field, for drops at its edge
+
+@derive(Copy) pub struct Spot { x: f64, y: f64, r: f64, seed: f64 }
+pub struct Spots { awake: bool = false, seen: bool = false, tried: bool = false, host: El = NONE, canvas: El = NONE, gl: El = NONE, ink: Water = Water {}, list: Vec<Spot> = [], time: f64 = 0.0, next: u64 = 0, ratio: f64 = 1.0 }
+
+/// Always the same number from 0 to 1 for the same pair.
+priv fn chance(seed: f64, n: u64) -> f64 { let v = std.f64.sin((seed + 1.0) * 91.7 + n.to_f64() * 37.3) * 43758.5; v - std.f64.floor(v) }
+
+/// Lets drops fall on a field, in the order they are in.
+pub fn Spots.land(mut s: Spots, host: El, move list: Vec<Spot>) needs { Web } {
+    s.list = move list
+    if !s.tried {
+        s.tried = true
+        s.host = host.keep()
+        let (canvas, gl) = canvas_in(host, "spots", true, false)
+        s.canvas = canvas
+        s.gl = gl
+        if gl.is() { s.ink = Water.new(gl, 5.0); host.mark("inked", true) } // the round dots stay without it
+    }
+    if s.seen { s.open() }
+}
+pub fn Spots.open(mut s: Spots) needs { Web } {
+    if !s.gl.is() || s.list.is_empty() { return }
+    let (w, h) = (Web.client_width(s.host) + ROOM * 2.0, Web.client_height(s.host) + ROOM * 2.0)
+    s.ratio = min(2.0, Web.pixel_ratio(WORLD))
+    Web.set_width(s.canvas, std.f64.round(w * s.ratio))
+    Web.set_height(s.canvas, std.f64.round(h * s.ratio))
+    s.ink.size(1.0, 1.0)
+    s.ink.size(w, h)
+    s.time = 0.0
+    s.next = 0
+    s.awake = true
+    if still() { s.tick(1.0); s.awake = false }
+}
+pub fn Spots.end(s: Spots) needs { Web } { give_back(s.canvas, s.gl) }
+pub fn Spots.repaint(mut s: Spots) needs { Web } { if s.ink.w > 0.0 { s.ink.alone(s.ratio, Ink.of(s.host), 1.5) } }
+pub fn Spots.tick(mut s: Spots, dt: f64) needs { Web } {
+    let (until, gap) = (s.time + dt, min(0.03, 0.7 / s.list.len().to_f64()))
+    while s.time < until {
+        while s.next < s.list.len() && s.next.to_f64() * gap <= s.time { let spot = s.list[s.next]; s.ink.burst(spot); s.next += 1 }
+        s.ink.step(1.0 / 60.0, Way { keep: 1.0, calm: 0.004, weight: 0.0, swirl: 10.0, fall: 0.0 })
+        s.time += 1.0 / 60.0
+    }
+    s.repaint()
+    s.awake = s.time < DRY
+}
+/// A drop bursts into fingers. Off a big one fly two small ones, near enough to belong to it.
+priv fn Water.burst(mut a: Water, s: Spot) {
+    let (x, y, r) = (s.x + ROOM, s.y + ROOM, s.r)
+    a.plunge(x, y, r * 1.3, 1.6, 0.0)
+    let fingers = 5 + (chance(s.seed, 0) * 3.0).to_u64()
+    for i in 0..fingers {
+        let angle = (i.to_f64() + chance(s.seed, i + 1) * 0.7) / fingers.to_f64() * 6.283
+        let (dx, dy, speed) = (std.f64.cos(angle), std.f64.sin(angle), r * (16.0 + 16.0 * chance(s.seed, i + 10)))
+        a.push(x + dx * r * 0.7, y + dy * r * 0.7, dx * speed, dy * speed, max(6.0, r * 0.55))
+    }
+    if r > 9.0 { for i in 0u64..2 {
+        let (angle, far) = (chance(s.seed, i + 20) * 6.283, r * (1.5 + chance(s.seed, i + 30) * 0.5))
+        a.plunge(x + std.f64.cos(angle) * far, y + std.f64.sin(angle) * far, r * 0.2, 1.2, 0.0)
+    } }
+}

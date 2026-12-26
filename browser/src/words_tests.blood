@@ -1,0 +1,39 @@
+/// What the interface makes of numbers, names and answers, without a browser.
+namespace browser
+
+test "numbers are written the way people read them" {
+    assert [fix(2.345, 2), fix(-0.04, 1), fix(7.0, 0), fix(std.f64.INFINITY, 1)] == ["2.35", "0.0", "7", "0"]
+    assert [trim(2.50, 2), trim(3.0, 1), trim(100.0, 0)] == ["2.5", "3", "100"]
+    assert [num(1234567.4), num(-1200.0), short(999.0), short(12345.0), short(2.5e6)] == ["1,234,567", "-1,200", "999", "12.3K", "2.5M"]
+    assert [percent(0.004), percent(0.42), plural(1.0, "star"), plural(2000.0, "star")] == ["<1%", "42%", "1 star", "2,000 stars"]
+    assert [ordinal(n) for n in [1u64, 2, 3, 11, 12, 13, 21, 112]] == ["1st", "2nd", "3rd", "11th", "12th", "13th", "21st", "112th"]
+}
+
+test "text is cut, joined and swapped" {
+    assert pieces("a,,b", ",") == ["a", "", "b"]
+    // Nothing to look for is found nowhere, and the search ends.
+    assert pieces("abc", "") == ["abc"]
+    assert pieces("", ",") == [""]
+    assert swap("a/b/c", "/", "--") == "a--b--c"
+    assert ranked([1.0, 5.0, 3.0, 5.0]) == [1, 3, 2, 0]
+}
+
+test "dates go both ways, and what is none is refused" {
+    for day in [0i64, 11016, 20000, 20812] { assert day_from(day_iso(day)) == .Some(day) }
+    for bad in ["", "2023", "2023-13-01", "2023-00-10", "99999-01-01", "a-b-c", "2023-01-01-01"] { assert day_from(bad) == .None }
+    assert days_of(19607, 19628) == "7 to ${day_long(19628)}"
+    assert day_full(20811) == "Thursday 24 December 2026"
+}
+
+test "a repository is found in whatever was pasted" {
+    for text in ["oven-sh/bun", " https://github.com/oven-sh/bun ", "github.com/oven-sh/bun.git", "https://www.github.com/oven-sh/bun/issues?q=1#top"] { assert repo_in(text) == .Some("oven-sh/bun") }
+    for text in ["", "bun", "/", "a b/c", "https://github.com/", "a/<b>"] { assert repo_in(text) == .None }
+    assert names_of(["react/react", "vuejs/vue", "other/React"]) == ["react/react", "vue", "other/React"]
+}
+
+test "answers are read without taking them apart twice" {
+    let answer = "{\"a\":{\"b\":[1,-2.5,3e2]},\"name\":\"q \\\"u\\\" \\u003c\\n\",\"none\":null}"
+    assert [number(n) for n in items(part(part(answer, "a"), "b"))] == [1.0, -2.5, 300.0]
+    assert text(part(answer, "name")) == "q \"u\" < "
+    assert part(answer, "missing") == "" && items(part(answer, "missing")).is_empty()
+}

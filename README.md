@@ -39,9 +39,10 @@ The blood is data too: the more stars the last 30 days brought, the more of it d
 - **the server**, which reads GitHub in the background and answers from memory;
 - **everything that is worked out**: jumps, overtakes, rankings and estimates;
 - **every picture**, down to its own font reader and PNG writer;
-- **the liquid**, a simulation of ink, thick blood and branching vessels that runs in your browser as WebAssembly, and on the server for the pictures.
+- **the liquid**, a simulation of ink, thick blood and branching vessels that runs in your browser as WebAssembly, and on the server for the pictures;
+- **the page itself**: charts, blocks, search, the race and its video, 7,000 lines that draw, listen and answer in the browser.
 
-The page around it is plain JavaScript, with no framework and no build step. GitHub doesn't know Blood yet, so its language bar shows only the JavaScript.
+A browser starts WebAssembly only from JavaScript, so there is one script of 63 lines, [`web/start.js`](web/start.js). It starts the program and hands it the browser's own functions by name; it knows nothing about this site. GitHub doesn't know Blood yet, so its language bar leaves the rest out.
 
 ## Run it
 
@@ -76,7 +77,7 @@ Add `?theme=light` for the light one. The hosted site has no server, so there yo
 ## Work on it
 
 ```sh
-./scripts/ci.sh          # what CI runs: packages, check, lint, tests, build, the liquid
+./scripts/ci.sh          # what CI runs: packages, check, lint, tests, build, what runs in the browser
 blood test -k jump       # some of the tests
 ```
 

@@ -1,0 +1,271 @@
+/// Words and pictures for what the server found out about a repository: the answers in the blocks, and the table that
+/// sets several repositories side by side.
+namespace browser
+
+/// Bars from the same floor, each with its height up to 1 and whether it is the red one.
+pub fn bars(marks: [(f64, bool)], more: str = "") -> str {
+    "<span class='bars $more' aria-hidden='true'>${each(marks, { _, m => "<i class='${when(m.1, "lit")}' style='--h:${fix(max(m.0 * 100.0, if m.0 > 0.0 { 3.0 } else { 1.0 }), 1)}%'></i>" })}</span>"
+}
+/// A tube filled up to `share`, in the color `tone` or in red.
+pub fn tube(share: f64, tone: str = "") -> str { "<span class='tube' data-full='${fix(share, 4)}'${when(tone != "", " style='--tone:$tone'")} aria-hidden='true'><i style='--w:${fix(share * 100.0, 1)}%'></i></span>" }
+/// One tube for each repository, in its color, filled in proportion to the most.
+pub fn vials(c: Chart, values: [f64]) -> str { let top = max(most(values), 0.0001); "<span class='vials' aria-hidden='true'>${each(values, { i, v => tube(v / top, c.tone(c.lines[i].life.repo)) })}</span>" }
+/// One bar shared out in the colors of repositories.
+pub fn mixed(c: Chart, parts: [(str, f64)]) -> str { "<span class='mix toned' aria-hidden='true'>${each(parts, { _, p => when(p.1 > 0.0, "<i style='flex:${fix(p.1, 4)};--tone:${c.tone(p.0)}'></i>") })}</span>" }
+/// Thin lines that hang down, the biggest first.
+pub fn peaks(shares: [f64]) -> str { "<span class='peaks' aria-hidden='true'>${each(shares, { _, s => "<i style='--h:${fix(max(6.0, s * 100.0), 1)}%'></i>" })}</span>" }
+
+/// The small side of a block: an answer, a picture and a line that explains them.
+pub fn tile(says: str, small: str = "", picture: str = "", words: str = "") -> str {
+    "<span class='says${when(says.len() > 16, " long")}'>${esc(says)}${when(small != "", " <small>${esc(small)}</small>")}</span>$picture<span class='words'>${esc(words)}</span>"
+}
+
+/// One answer of a big block: what is asked, the answer, its picture and a line that explains it. With `act` it is a button.
+priv struct Answered { ask: str, says: str = "", small: str = "", picture: str = "", words: str = "", act: str = "", wide: bool = false }
+priv fn Answered.html(a: Answered, class: str) -> str {
+    let inside = "<span class='ask-of'>${esc(a.ask)}</span><span class='says'>${esc(a.says)}${when(a.small != "", " <small>${esc(a.small)}</small>")}</span>${a.picture}<span class='words'>${esc(a.words)}</span>"
+    if a.act == "" { "<div class='$class'>$inside</div>" } else { "<button type='button' class='$class' data-do='${a.act}'>$inside</button>" }
+}
+
+/// The time between two days that were only estimated, 0 where nobody can say.
+pub fn between(from: i64, to: i64) -> str {
+    if from == 0 { return "Not at this pace" }
+    let (a, b) = (month_long(from), month_long(to))
+    let (soon, late) = ("${a[0..3]}${when(to == 0 || year_of(from) != year_of(to), " ${year_of(from)}")}", "${b[0..3]} ${year_of(to)}")
+    if to == 0 { "Not before $soon" } else if a == b { a } else { "$soon to $late" }
+}
+priv fn ratio(x: f64) -> str { "×${if x >= 10.0 { num(x) } else { fix(x, 1) }}" }
+priv fn whole_or_tenth(x: f64) -> str { if x >= 10.0 || x == std.f64.floor(x) { num(x) } else { fix(x, 1) } }
+
+/// The answer to one question about a repository, or nothing.
+priv fn answer(l: Life, question: str) -> Option<Answered> {
+    match question {
+        "growing" => {
+            if l.months.is_empty() { return .None }
+            let (top, change) = (max(1.0, most(l.months)), if l.before > 0.0 { l.now / l.before - 1.0 } else { 0.0 })
+            let size = std.f64.abs(change)
+            .Some(Answered { ask: "Is it growing?", says: "+${num(l.now)}", small: "in 30 days", act: "month", picture: bars([(l.months[i] / top, i == l.months.len() - 1) for i in 0..l.months.len()]),
+                words: if l.before <= 0.0 { "Its first months." } else if size < 0.05 { "About as many as in the 30 days before." } else if change > 3.0 { "${ratio(change + 1.0)} what the 30 days before brought." } else { "${percent(size)} ${if change > 0.0 { "more" } else { "fewer" }} than in the 30 days before." } })
+        },
+        "next" => {
+            let .Some(g) = l.goal else { return .None }
+            .Some(Answered { ask: "When will it have ${short(g.stars)}?", says: between(g.from, g.to), picture: tube((l.total - g.before) / (g.stars - g.before)), words: "${num(g.stars - l.total)} to go. An estimate, if stars keep coming as in the last 30, 90 or 365 days." })
+        },
+        "moment" => {
+            if l.burst < 0.0 { return .None }
+            .Some(Answered { ask: "One big moment, or steady?", says: if l.burst >= 0.35 { "One big moment" } else if l.burst >= 0.15 { "A few big moments" } else { "Steady" }, act: "daily", picture: tube(l.burst),
+                words: "Its ten best days brought ${percent(l.burst)} of all stars${when(l.half_days > 0.0, ", and half of them came in ${plural(l.half_days, "day")}")}." })
+        },
+        "rush" => {
+            let .Some(r) = l.rush else { return .None }
+            let (grown, top) = (r.after / max(r.before, 0.5), max(1.0, max(r.before, r.after)))
+            .Some(Answered { ask: "Did the rush last?", says: yes_or(grown, 1.5, 1.1, "No"), small: when(grown >= 1.1 && r.before >= 1.0, "${ratio(grown)} the usual day"), act: "rush", picture: bars([(r.before / top, false), (r.after / top, true)], "pair"),
+                words: "${whole_or_tenth(r.before)} a day before the jump of ${month_long(r.from)}, ${whole_or_tenth(r.after)} a day two months after it." })
+        },
+        "releases" => {
+            if l.usual_week == 0.0 { return .None }
+            let (more, top) = (l.release_week / l.usual_week, max(l.release_week, l.usual_week))
+            .Some(Answered { ask: "Do releases bring stars?", says: yes_or(more, 1.5, 1.15, "Hardly"), small: when(more >= 1.15, "${ratio(more)} a usual week"), picture: bars([(l.usual_week / top, false), (l.release_week / top, true)], "pair"),
+                words: "${num(l.release_week)} stars in the week after one, ${num(l.usual_week)} in any week. The middle of ${num(l.releases)} releases." })
+        },
+        "yearly" => {
+            if l.years.len() < 3 { return .None }
+            let stars = [y.stars for y in l.years]
+            let (best, top) = (top_of(stars), max(1.0, most(stars)))
+            .Some(Answered { ask: "Which was its best year?", says: "${l.years[best].year}", small: "+${num(top)}", wide: true, words: "The last bar is ${l.years[stars.len() - 1].year} so far. Press a year to see it.",
+                picture: "<span class='years${if stars.len() > 12 { " many" } else if stars.len() > 8 { " crowded" } else { "" }}'>${each(l.years, { i, y => "<button type='button' data-do='year ${y.year}' class='${when(i == best, "lit")}' aria-label='${plural(y.stars, "star")} in ${y.year}'><em>${short(y.stars)}</em><i style='--h:${fix(max(y.stars / top * 100.0, 1.0), 1)}%'></i><span>${"${y.year}"[2..4]}</span></button>" })}</span>" })
+        },
+        "alive" => {
+            let hub: view Option<Hub> = l.hub
+            let .Some(h) = hub else { return .None }
+            let (quiet, all) = (h.read - h.pushed, h.open + h.closed)
+            .Some(Answered { ask: "Is anyone working on it?", says: if h.archived { "Archived" } else if h.commits > 0.0 { num(h.commits) } else { "Not lately" }, small: when(!h.archived && h.commits > 0.0, "commits in a year"), picture: when(all > 0.0, tube(h.closed / all)),
+                words: "Last push ${if quiet < 2 { "a day ago or less" } else if quiet < 60 { "$quiet days ago" } else { day_long(h.pushed) }}.${when(all > 0.0, " ${percent(h.closed / all)} of ${num(all)} issues are closed.")}" })
+        },
+        "made" => {
+            let hub: view Option<Hub> = l.hub
+            let .Some(h) = hub else { return .None }
+            if h.languages.is_empty() { return .None }
+            let other = 1.0
+            for t in h.languages { other -= t.1 }
+            let rest = [ "${h.languages[i].0} ${percent(h.languages[i].1)}" for i in 1..std.num.max(1, std.num.min(4, h.languages.len()))]
+            .Some(Answered { ask: "What is it written in?", says: h.languages[0].0.clone(), small: percent(h.languages[0].1), words: if rest.is_empty() { "And nothing else." } else { "Then ${joined(rest, ", ")}." },
+                picture: "<span class='mix' aria-hidden='true'>${each(h.languages, { i, t => "<i style='flex:${fix(t.1, 3)};--n:$i'></i>" })}${when(other > 0.01, "<i style='flex:${fix(other, 3)};--n:7'></i>")}</span>" })
+        },
+        _ => .None,
+    }
+}
+priv fn yes_or(x: f64, much: f64, some: f64, no: str) -> str { if x >= much { "Yes" } else if x >= some { "A little" } else { no.clone() } }
+
+/// The answers to some questions about one repository. The last row has no hole, neither here nor on a phone, where two stand side by side.
+pub fn glance(l: Life, questions: [str]) -> str { glances([answer(l, q) for q in questions]) }
+priv fn glances(move found: Vec<Option<Answered>>) -> str {
+    let all: Vec<Answered> = []
+    for a in move found { if move a is .Some(x) { all.push(move x) } }
+    let (taken, narrow, last_narrow) = (0u64, 0u64, 0u64)
+    for i in 0..all.len() { if all[i].wide { taken += 2 } else { taken += 1; narrow += 1; last_narrow = i } }
+    "<div class='glance'>${each(all, { i, a => a.html("answer${when(a.wide, " broad")}${if i + 1 == all.len() && taken % 3 == 1 { " whole" } else if i + 1 == all.len() && taken % 3 == 2 { " most" } else { "" }}${when(narrow % 2 == 1 && i == last_narrow, " alone")}") })}</div>"
+}
+
+// The blocks of the page of one repository, while they are small.
+
+priv fn small(a: Option<Answered>, says: str, words: str) -> str { if a is .Some(x) { tile(x.says, x.small, x.picture, x.words) } else { tile(says, "", "", words) } }
+/// The small side of a block, by its name.
+pub fn face_of(l: Life, name: str) -> str {
+    match name {
+        "chart" => tile(num(l.total), "stars", "<svg class='trace' viewBox='0 0 200 48' preserveAspectRatio='none' aria-hidden='true'><path d='${l.line(200.0, 46.0, 42.0, 60)}'/></svg>", "Back to the chart."),
+        "growth" => small(answer(l, "growing"), num(l.total), "Its first days."),
+        "goal" => if l.goal is .Some(g) { tile(between(g.from, g.to), "", tube((l.total - g.before) / (g.stars - g.before)), "${num(g.stars - l.total)} to go. An estimate.") } else { tile(num(l.total), "", "", "No round number is near.") },
+        "jumps" => {
+            if l.jumps.is_empty() { return tile("None", "", "", if l.too_young { "Too young to tell." } else { "It grew evenly." }) }
+            let first: view Jump = l.jumps[0]
+            tile("+${short(first.stars)}", if first.release != "" { first.release.clone() } else { month_long(first.from) }, peaks([std.f64.sqrt(l.jumps[i].stars / first.stars) for i in 0..std.num.min(9, l.jumps.len())]), if l.jumps.len() > 1 { "The biggest of ${l.jumps.len()} jumps." } else { "Its only jump." })
+        },
+        "days" => { // thin bars, one for each stretch of its life, the biggest in red
+            let size = max(1.0, std.f64.ceil(l.age() / 46.0))
+            let sums = [l.at(min(l.age(), (i + 1).to_f64() * size)) - l.at(i.to_f64() * size) for i in 0..std.f64.ceil(l.age() / size).to_u64()]
+            let top = max(1.0, most(sums))
+            tile(num(l.best), "on its best day", bars([(std.f64.sqrt(n / top), n == top) for n in sums], "life"), "${day_long(l.best_day)}${when(l.best_release != "", ", near ${l.best_release}")}.")
+        },
+        "project" => {
+            let (work, code) = (answer(l, "alive"), answer(l, "made"))
+            let .Some(w) = work else { return tile(if l.language != "" { l.language.clone() } else { "Unknown" }, "", "", if l.license != "" && l.license != "NOASSERTION" { l.license.clone() } else { "More with a token." }) }
+            if code is .Some(c) { tile(w.says, w.small, c.picture, "${c.says}, ${c.small}. ${cut(w.words, ".").0}.") } else { tile(w.says, w.small, "", w.words) }
+        },
+        _ => tile("…", "", "", "Counting the others."),
+    }
+}
+
+// Where a repository stands among the others that are tracked here.
+
+/// Its rank by something, among how many.
+@derive(Copy) priv struct Rank { rank: f64 = 0.0, of: f64 = 0.0 }
+priv fn rank_of(j: str) -> Rank { Rank { rank: number(part(j, "rank")), of: number(part(j, "of")) } }
+priv fn strip(r: Rank) -> str { "<span class='strip' aria-hidden='true'><i style='left:${fix(100.0 - (r.rank - 1.0) / max(1.0, r.of - 1.0) * 100.0, 1)}%'></i></span>" }
+/// `place` is the server's answer about it.
+pub fn place_face(place: str) -> str {
+    let (all, own) = (rank_of(part(place, "stars")), rank_of(part(place, "language")))
+    tile("#${num(all.rank)}", "of ${num(number(part(place, "tracked")))} tracked here", strip(all), if own.of > 4.0 { "#${num(own.rank)} of ${num(own.of)} in ${text(part(part(place, "language"), "name"))}." } else { "By all stars." })
+}
+pub fn place_html(place: str, l: Life) -> str {
+    let rows = [("All stars", "stars"), ("Last 30 days", "month"), ("In ${text(part(part(place, "language"), "name"))}", "language"), ("At the same age", "age"), ("Forks", "forks")]
+    let picture = each(rows, { _, row => {
+        let r = rank_of(part(place, row.1))
+        when(r.of > 4.0, "<span><span>${esc(row.0)}</span>${strip(r)}<b>${num(r.rank)} <small>of ${num(r.of)}</small></b></span>")
+    } })
+    let standing = Answered { ask: "Where does it stand?", says: "#${num(rank_of(part(place, "stars")).rank)}", small: "of ${num(number(part(place, "tracked")))} tracked here", wide: true, words: "The further right, the closer to first place.", picture: "<span class='stand'>$picture</span>" }
+    let mates = rows_of(part(place, "peers"))
+    let peers = each(mates, { _, p => {
+        let (owner, name) = halves(esc(p.repo))
+        "<li><a href='/${esc(p.repo)}'><b>$name</b><span>${if p.description != "" { esc(p.description) } else { owner }}</span></a><span data-of='then'>${num(p.then)}</span><span data-of='a year on'>+${num(p.later - p.then)}</span><span data-of='today'>${num(p.stars)}</span>${put(p.repo, "Compare with ${p.repo} from day one")}</li>"
+    } })
+    "${glances([.Some(move standing)])}${when(peers != "", "<h3>At the same age <span>Day ${num(l.age())}, about ${num(l.total)} stars, and what came next</span><button type='button' class='quiet lined' data-do='peers'>Compare them from day one</button></h3><ol class='rows peers'>$peers</ol>")}"
+}
+/// The button that puts a repository on the chart, or takes it off.
+pub fn put(repo: str, label: str, verb: str = "put", on: bool = false) -> str { "<button type='button' class='put' data-do='$verb ${esc(repo)}' aria-pressed='$on' aria-label='${esc(label)}'><i aria-hidden='true'></i></button>" }
+
+// Several side by side
+
+/// One row of the table: its name, a number for each repository (NaN where there is none), how it is written, and which one is best:
+/// 1 the most, -1 the least, 0 neither. A plain row has no bars.
+priv struct Measure { name: str, values: Vec<f64>, says: Vec<str>, best: f64, plain: bool }
+priv fn Measure.new(name: str, best: f64, plain: bool, move cells: Vec<(f64, str)>) -> Measure { Measure { name: name.clone(), values: [x.0 for x in cells], says: [if std.f64.is_nan(x.0) { "" } else { x.1.clone() } for x in cells], best, plain } }
+/// The number that is the best one, or NaN where nobody is.
+priv fn Measure.top(m: Measure) -> f64 {
+    let known = [v for v in m.values if !std.f64.is_nan(v)]
+    if m.best == 0.0 || known.len() < 2 || least(known) == most(known) { std.f64.NAN } else if m.best > 0.0 { most(known) } else { least(known) }
+}
+priv fn signed(x: f64) -> str { "${if x > 0.0 { "+" } else if x < 0.0 { "−" } else { "" }}${if std.f64.abs(x) > 3.0 { "${fix(std.f64.abs(x) + 1.0, if std.f64.abs(x) >= 9.0 { 0 } else { 1 })}×" } else { "${num(std.f64.abs(x) * 100.0)}%" }}" }
+priv fn hub(l: Life, pick: str) -> (f64, str) {
+    let hub: view Option<Hub> = l.hub
+    let .Some(h) = hub else { return (std.f64.NAN, "") }
+    match pick {
+        "commits" => (h.commits, num(h.commits)),
+        "merged" => (if h.merged < 0.0 { std.f64.NAN } else { h.merged }, num(h.merged)),
+        "closed" => { let share = h.closed / max(1.0, h.closed + h.open); (if h.open < 0.0 { std.f64.NAN } else { share }, percent(share)) },
+        "forks" => (h.forks, num(h.forks)),
+        _ => (if h.archived { std.f64.NAN } else { h.pushed.to_f64() }, day_long(h.pushed)),
+    }
+}
+priv fn measures(c: Chart) -> Vec<(str, Vec<Measure>)> {
+    let lives = [c.lines[i].life.clone() for i in 0..c.count]
+    let goal = 0.0f64
+    for n in [10.0f64, 100.0, 500.0, 1000.0, 5000.0, 10_000.0, 50_000.0, 100_000.0] { if least([l.total for l in lives]) >= n { goal = n } }
+    let growth = [
+        Measure.new("Stars", 1.0, false, [(l.total, num(l.total)) for l in lives]),
+        Measure.new("Last 30 days", 1.0, false, [(l.now, "+${num(l.now)}") for l in lives]),
+        Measure.new("Against the 30 days before", 1.0, true, [(if l.before > 0.0 { l.now / l.before - 1.0 } else { std.f64.NAN }, signed(l.now / max(l.before, 1.0) - 1.0)) for l in lives]),
+        Measure.new("Last year", 1.0, false, [(l.year, "+${num(l.year)}") for l in lives]),
+    ]
+    let out: Vec<Measure> = []
+    for m in move growth { out.push(move m) }
+    if goal > 0.0 { out.push(Measure.new("Days to ${short(goal)}", -1.0, false, [{ let days = most([m.1 for m in l.milestones if m.0 == goal]); (days, num(days)) } for l in lives])) }
+    [("Growth", move out),
+        ("Character", [
+            Measure.new("First star", 0.0, true, [(l.from(), "${month_long(l.start)[0..3]} ${year_of(l.start)}") for l in lives]),
+            Measure.new("Best day", 1.0, false, [(l.best, num(l.best)) for l in lives]),
+            Measure.new("Brought by the ten best days", 0.0, false, [(if l.burst < 0.0 { std.f64.NAN } else { l.burst }, percent(l.burst)) for l in lives]),
+            Measure.new("A week with a release", 1.0, false, [(if l.usual_week > 0.0 { l.release_week / l.usual_week } else { std.f64.NAN }, "${ratio(l.release_week / max(l.usual_week, 1.0))} usual") for l in lives]),
+        ]),
+        ("The project", [
+            Measure.new("Commits in a year", 1.0, false, [hub(l, "commits") for l in lives]),
+            Measure.new("Pull requests merged", 1.0, false, [hub(l, "merged") for l in lives]),
+            Measure.new("Issues closed", 1.0, false, [hub(l, "closed") for l in lives]),
+            Measure.new("Forks", 1.0, false, [hub(l, "forks") for l in lives]),
+            Measure.new("Last push", 0.0, true, [hub(l, "pushed") for l in lives]),
+            Measure.new("Written in", 0.0, true, [(if l.language == "" { std.f64.NAN } else { 0.0 }, l.language.clone()) for l in lives]),
+            Measure.new("Licence", 0.0, true, [(if l.license == "" || l.license == "NOASSERTION" { std.f64.NAN } else { 0.0 }, l.license.clone()) for l in lives]),
+        ])]
+}
+
+/// In how many of the rows each repository is the best, and how many rows have one.
+pub fn wins(c: Chart) -> (Vec<f64>, f64) {
+    let (won, rows) = ([0.0f64 for _ in 0..c.count], 0.0f64)
+    for group in measures(c) { for m in group.1 {
+        let top = m.top()
+        if std.f64.is_nan(top) { continue }
+        rows += 1.0
+        for i in 0..won.len() { if m.values[i] == top { won[i] += 1.0 } }
+    } }
+    (won, rows)
+}
+
+/// Everything about each repository in a column of its own.
+pub fn table(c: Chart) -> str {
+    let body = each(measures(c), { _, group => "<tbody><tr class='group'><th scope='rowgroup' colspan='${c.count + 1}'><span>${group.0}</span></th></tr>${each(group.1, { _, m => {
+        let (top, high) = (m.top(), max(0.0001, most([v for v in m.values if !std.f64.is_nan(v)])))
+        let cells = each(m.values, { i, v => {
+            let none = std.f64.is_nan(v)
+            "<td class='${when(v == top, "best")}${when(m.plain, " plain-cell")}'>${if none { "<span class='none'>–</span>" } else { esc(m.says[i]) }}${when(!m.plain && !none, "<i class='bar' style='--w:${fix(v / high * 100.0, 1)}%;--tone:${c.tone(c.lines[i].life.repo)}' aria-hidden='true'></i>")}</td>"
+        } })
+        when(high > 0.0001 || !m.values.all({ v => std.f64.is_nan(v) }), "<tr><th scope='row'>${m.name}</th>$cells</tr>")
+    } })}</tbody>" })
+    let heads = each(c.names, { i, name => "<th scope='col'><a href='/${esc(c.lines[i].life.repo)}'>${drop(c, i)}${esc(name)}</a></th>" })
+    "<div class='scroll'><table class='matrix' style='--n:${c.count}'><thead><tr><td></td>$heads</tr></thead>$body</table></div>"
+}
+priv fn drop(c: Chart, i: u64) -> str { "<i class='drop' style='--tone:${c.tone(c.lines[i].life.repo)}' aria-hidden='true'></i>" }
+
+/// The same questions to several repositories, side by side.
+pub fn several(c: Chart, questions: [str]) -> str {
+    "<div class='several' style='--n:${c.count}'>${each(c.names, { i, name => { let repo = esc(c.lines[i].life.repo); "<section data-of-repo='$repo' style='--tone:${c.tone(repo)}'><h3><i class='drop' aria-hidden='true'></i><a href='/$repo'>${esc(name)}</a></h3>${glance(c.lines[i].life, questions)}</section>" } })}</div>"
+}
+
+/// The new stars of every repository on the chart in a year.
+pub fn stars_in(c: Chart, year: i64) -> Vec<f64> { [most_or_none([y.stars for y in c.lines[i].life.years if y.year == year]) for i in 0..c.count] }
+priv fn most_or_none(xs: [f64]) -> f64 { if xs.len() > 0 { xs[0] } else { 0.0 } }
+pub fn last_year(c: Chart) -> i64 { let year: i64 = 0; for i in 0..c.count { let ys: view Vec<Year> = c.lines[i].life.years; year = std.num.max(year, ys[ys.len() - 1].year) }; year }
+/// Whose year it was: the new stars of each year, shared out.
+pub fn shares(c: Chart) -> str {
+    let (last, rows) = (last_year(c), "")
+    for back in 0i64..30 {
+        let year = last - back
+        let stars = stars_in(c, year)
+        let all = 0.0f64
+        for s in stars { all += s }
+        if all == 0.0 { continue }
+        let won = top_of(stars)
+        let words = joined([ "${c.names[i]} ${num(stars[i])}" for i in 0..stars.len()], ", ")
+        rows.push("<li><button type='button' data-do='year $year' aria-label='$year: ${esc(c.names[won])} got the most, ${percent(stars[won] / all)}. ${esc(words)}'><span>$year</span><span class='share'>${each(stars, { i, n => when(n > 0.0, "<i style='flex:${fix(n / all, 4)};--tone:${c.tone(c.lines[i].life.repo)}' data-words='${esc(c.names[i])}, +${num(n)} in $year'>${when(n / all > 0.13, percent(n / all))}</i>") })}</span><span class='won'>${drop(c, won)}${esc(c.names[won])}</span></button></li>")
+    }
+    "<ol class='rows shares'>$rows</ol><p class='under' data-tell>&nbsp;</p>"
+}

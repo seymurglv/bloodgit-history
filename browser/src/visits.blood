@@ -1,0 +1,238 @@
+/// What makes a visit one's own: the repositories a visitor follows, one nobody asked for, and what one sees while waiting.
+namespace browser
+
+// The list is kept in this browser and goes nowhere else.
+
+priv const APART: f64 = 21_600_000.0 // so long nothing happens between two visits
+priv const MOST_FOLLOWED: u64 = 12
+
+/// How many stars it had when the visitor was last here, how many it had when they were known last, and when that visit was.
+priv struct Watched { repo: str, then: f64, now: f64, since: f64 }
+pub struct Followed { read: bool = false, seen: f64 = 0.0, list: Vec<Watched> = [] }
+
+/// Reads the list. The first time on a visit, what was known at the end of the last one becomes what is compared with.
+priv fn Followed.open(mut f: Followed) needs { Web } {
+    if f.read { return }
+    let kept = stored("followed")
+    f.read = true
+    if kept.starts_with("{") {
+        f.seen = number(part(kept, "seen"))
+        for one in items(part(kept, "list")) { if repo_in(text(part(one, "repo"))) is .Some(repo) && f.list.len() < MOST_FOLLOWED { f.list.push(Watched { repo, then: number(part(one, "then")), now: number(part(one, "now")), since: number(part(one, "since")) }) } }
+    }
+    if f.seen > 0.0 && clock() - f.seen > APART { for w in mut f.list { w.then = w.now; w.since = f.seen } }
+    f.write()
+}
+priv fn Followed.write(mut f: Followed) needs { Web } {
+    f.seen = clock()
+    store("followed", "{\"seen\":${fix(f.seen, 0)},\"list\":[${joined(["{\"repo\":\"${w.repo}\",\"then\":${fix(w.then, 0)},\"now\":${fix(w.now, 0)},\"since\":${fix(w.since, 0)}}" for w in f.list], ",")}]}")
+}
+pub fn App.follows(mut app: App, repo: str) -> bool needs { Web } { app.follow.open(); app.follow.list.any({ w => like(w.repo, repo) }) }
+/// Follows a repository that has `total` stars, or stops. Answers what is wrong, if anything.
+pub fn App.follow_turn(mut app: App, repo: str, total: f64) -> str needs { Web } {
+    if app.follows(repo) { app.follow.list.retain { w => !like(w.repo, repo) } } else if app.follow.list.len() >= MOST_FOLLOWED { return "$MOST_FOLLOWED is the most you can follow. Let one go first." } else { app.follow.list.push(Watched { repo: repo.clone(), then: total, now: total, since: clock() }) }
+    app.follow.write()
+    ""
+}
+/// What came since the last visit, and when that was; nothing where this is the first one. `total` is remembered for the next time.
+pub fn App.news(mut app: App, repo: str, total: f64) -> Option<(f64, f64)> needs { Web } {
+    app.follow.open()
+    let .Some(i) = app.follow.list.find_index({ w => like(w.repo, repo) }) else { return .None }
+    app.follow.list[i].now = total
+    app.follow.write()
+    let (then, since) = (app.follow.list[i].then, app.follow.list[i].since)
+    if clock() - since > APART { .Some((total - then, since)) } else { .None }
+}
+
+/// The button on the page of a repository.
+pub fn App.follow_this(mut app: App, button: El) needs { Web } {
+    let (repo, total) = (app.chart.lines[0].life.repo.clone(), app.chart.lines[0].life.total)
+    let wrong = app.follow_turn(repo, total)
+    let on = app.follows(repo)
+    button.set("aria-pressed", "$on")
+    button.text(if wrong != "" { "Twelve is the most" } else if on { "Following" } else { "Follow" })
+}
+/// Those on the chart of the front page can be followed at once.
+pub fn App.offer(mut app: App) needs { Web } {
+    let fresh = [r.clone() for r in app.chart.repos() if !app.follows(r)]
+    let button = app.main.one("[data-do=follow-all]")
+    button.flag("hidden", fresh.is_empty())
+    button.text(if fresh.len() == 1 { "Follow ${short_name(fresh[0])}" } else { "Follow the ${fresh.len()} on the chart" })
+}
+pub fn App.follow_all(mut app: App) needs { Web } {
+    let wrong = ""
+    for i in 0..app.chart.count {
+        let (repo, total) = (app.chart.lines[i].life.repo.clone(), app.chart.lines[i].life.total)
+        if wrong == "" && !app.follows(repo) { wrong = app.follow_turn(repo, total) }
+    }
+    app.begin(Job { task: .Watch })
+    app.main.one("[data-block=followed] .oops").text(wrong)
+}
+priv fn gain(n: f64) -> str { "${if n < 0.0 { "−" } else { "+" }}${num(std.f64.abs(n))}" }
+
+/// Writes the block of those one follows.
+pub fn App.watch(mut app: App) needs { Web } fails { Stop } {
+    app.follow.open()
+    let all = [w.repo.clone() for w in app.follow.list]
+    app.know_all(all)?
+    let rows: Vec<(str, f64, f64)> = [] // the repository, its gain, and since when
+    for repo in all {
+        let (total, week): (f64, f64) = if app.lives.get_view_str(repo) is .Some(l) { (l.total, l.lately(7.0)) } else { (-1.0, 0.0) }
+        let since: Option<(f64, f64)> = if total < 0.0 { .None } else { app.news(repo, total) }
+        rows.push(if since is .Some(s) { (repo.clone(), s.0, s.1) } else { (repo.clone(), week, 0.0) })
+    }
+    rows = [rows[i].clone() for i in ranked([r.1 for r in rows])]
+    let list = app.inner("followed")
+    list.one("ol").html(each(rows, { i, r => {
+        let (known, about) = if app.lives.get_view_str(r.0) is .Some(l) { (true, l.description.clone()) } else { (false, "could not be read now") }
+        app.row(i, r.0, about, when(known, "${gain(r.1)} <small>${if r.2 > 0.0 { "since then" } else { "in 7 days" }}</small>"), 30.0, put(r.0, "Stop following ${r.0}", "unfollow", true))
+    } }))
+    list.one("[data-none]").flag("hidden", rows.len() > 0)
+    let known = [(r.0.clone(), r.1, r.2) for r in rows if app.lives.contains_str(r.0)]
+    if known.is_empty() { app.face("followed", tile("Nobody", "yet", "", "Follow a few, and see here what came while you were away.")) } else {
+        let (sum, first, top) = (0.0f64, std.f64.INFINITY, max(1.0, known[0].1))
+        for k in known { sum += k.1; if k.2 > 0.0 { first = min(first, k.2) } }
+        let name = short_name(known[0].0)
+        app.face("followed", tile(gain(sum), if first < std.f64.INFINITY { "since ${day_short(std.f64.floor(first / 86_400_000.0).to_i64())}" } else { "in 7 days" }, bars([(max(0.0, known[i].1) / top, i == 0) for i in 0..known.len()], "life"), if known.len() > 1 { "$name got the most of ${known.len()}." } else { "All of it $name." }))
+    }
+    app.offer()
+}
+
+// A repository nobody asked for. Letters tumble until its name is known, then lock from left to right.
+
+pub struct Tumble { el: El = NONE, name: str = "", locked: f64 = 0.0, done: bool = false, tries: u64 = 0 }
+
+/// Begins to look for one, whose name will stand in `el`.
+pub fn App.tumble_begin(mut app: App, el: El) needs { Web } {
+    let _ = app.answers.remove("random")
+    app.on.tumble = Tumble { el: el.keep() }
+    if still() { return }
+    el.css("min-height", px(Web.offset_height(el))) // the tumbling letters take one line, and the page keeps still under them
+    el.set("aria-busy", "true")
+    app.tumble()
+}
+pub fn App.tumble(mut app: App) needs { Web } {
+    if app.on.tumble.done || !app.on.tumble.el.is() { return }
+    let (letters, name) = ("abcdefghijklmnopqrstuvwxyz-", app.on.tumble.name.clone())
+    if name != "" { app.on.tumble.locked += max(1.0, name.len().to_f64() / 12.0) }
+    if name != "" && app.on.tumble.locked >= name.len().to_f64() {
+        app.on.tumble.done = true
+        app.on.tumble.el.html(parted(name))
+        app.on.tumble.el.css("min-height", "")
+        app.on.tumble.el.flag("aria-busy", false)
+        app.work()
+        return
+    }
+    let out = ""
+    for i in 0..if name != "" { name.len() } else { 12 } { let k = any(0.0, 26.99).to_u64(); if name != "" && (i.to_f64() < app.on.tumble.locked || name[i..i + 1] == "/") { out.push(name[i..i + 1]) } else { out.push(letters[k..k + 1]) } }
+    app.on.tumble.el.text(out)
+    app.later(if name != "" { 40.0 } else { 50.0 }, .Tumble)
+}
+/// The name is known. Goes on only when all its letters stand still.
+pub fn App.tumble_to(mut app: App, name: str) needs { Web } fails { Stop } {
+    if app.on.tumble.name == "" {
+        app.on.tumble.name = name.clone()
+        app.on.tumble.el.css("--word", "${longest_word(name)}")
+        if still() { app.on.tumble.done = true; app.on.tumble.el.html(parted(name)) }
+    }
+    if !app.on.tumble.done { fail .Wait }
+}
+/// One that isn't the last one.
+pub fn App.toss(mut app: App) -> str needs { Web } fails { Stop } {
+    let pick = text(part(app.need("random")?, "repo"))
+    if pick == app.last_pick && app.on.tumble.tries < 4 { app.on.tumble.tries += 1; let _ = app.answers.remove("random"); return app.toss()? }
+    pick
+}
+
+/// The block on the front page: the next one is a click away.
+pub fn App.roll(mut app: App) needs { Web } {
+    let inner = app.inner("luck")
+    app.tumble_begin(inner.one("[data-name]"))
+    app.begin(Job { task: .Luck, busy: inner.one("[data-do=another]").keep() })
+}
+pub fn App.luck(mut app: App) needs { Web } fails { Stop } {
+    let pick = app.toss()?
+    app.know(pick)?
+    let inner = app.inner("luck")
+    let (repo, about, count, line, year, total) = if app.lives.get_view_str(pick) is .Some(l) { (l.repo.clone(), l.description.clone(), "${plural(l.total, "star")} since ${day_long(l.start)}, best day ${num(l.best)}", l.line(600.0, 116.0, 108.0, 100), year_of(l.start), l.total) } else { return }
+    inner.one(".meet").set("href", "/$repo")
+    inner.one("[data-about]").text(if about != "" { about } else { "No description" })
+    inner.one("[data-count]").text(count)
+    let rest = "viewBox='0 0 600 120' preserveAspectRatio='none' aria-hidden='true'><path d='$line'/></svg>"
+    inner.one("[data-line]").html("<svg $rest")
+    app.tumble_to(repo)?
+    app.face("luck", tile(short_name(repo), "", "<svg class='trace' $rest", "${plural(total, "star")} since $year."))
+    app.last_pick = pick
+}
+
+/// The page of one: its name first, then all about it.
+pub fn App.random(mut app: App) needs { Web } fails { Stop } {
+    if !app.on.tumble.el.is() {
+        title("Random repository")
+        app.main.html("<div class='page plain repo'><div class='who'><h1 data-name>…</h1></div></div>")
+        app.tumble_begin(app.main.one("[data-name]"))
+        app.on.since = now() + if app.picked != "" || still() { 0.0 } else { 450.0 }
+        app.later(450.0, .Work)
+    }
+    if app.picked == "" { app.picked = app.toss()?; app.write_state() }
+    let pick = app.picked.clone()
+    let _ = app.need("repo/$pick")?
+    if now() < app.on.since { fail .Wait }
+    app.last_pick = pick.clone()
+    app.tumble_to(pick)?
+    app.repo(pick, true)?
+}
+pub fn App.roll_again(mut app: App) needs { Web } { app.blocks_leave(); app.later(if app.blocks.on && !still() { 560.0 } else { 0.0 }, .Leave) }
+
+// The vessels behind a page that has nothing to show yet, or never will. While a repository is read they grow as far as the
+// reading has come. Where nothing was found they are dry, and no heart beats in them.
+
+pub struct Vigil { host: El = NONE, alive: bool = false, share: f64 = 1.0, due: f64 = 0.2, awake: bool = false, veins: Veins = Veins {}, calm: [f64; 3] = [0.0, 0.0, 0.0], lit: [f64; 3] = [0.0, 0.0, 0.0] }
+
+/// Behind `host`, from a heart below the words. `alive` is whether blood runs in them.
+pub fn App.vigil_begin(mut app: App, host: El, alive: bool) needs { Web } {
+    host.mark("vigil", true)
+    app.on.vigil = Vigil { host: host.keep(), alive, share: if alive { 0.12 } else { 1.0 } }
+    app.later(if alive { 350.0 } else { 0.0 }, .Vigil) // most pages are there before anybody waits
+}
+pub fn App.vigil_grow(mut app: App) needs { Web } {
+    if !app.on.vigil.host.is() || !Web.connected(app.on.vigil.host) { return }
+    app.on.vigil.veins = Veins.behind(app.on.vigil.host)
+    app.on.vigil.repaint()
+    app.on.vigil.fit()
+}
+pub fn Vigil.fit(mut v: Vigil) needs { Web } {
+    if !v.veins.on() { return }
+    let (box, from) = (v.host.box(), 0.0f64)
+    for el in v.host.children() { if !el.same(v.veins.canvas) { let b = el.box(); from = max(from, b.y + b.h + 14.0) } } // they begin below what is written
+    let (top, w, h) = (from - box.y, Web.client_width(root()), clamp(Web.inner_height(WORLD) - from, 260.0, 760.0))
+    let ends: Vec<f64> = []
+    for (x, y, need) in [(0.93f64, 0.12f64, 40.0f64), (0.7, 0.85, 40.0), (0.05, 0.6, 30.0), (0.3, 0.9, 30.0)] { for n in [x * w - box.x, top + y * h, need] { ends.push(n) } }
+    v.veins.grow(-std.f64.round(box.x), top, w, h, (0.36 * w - box.x, top + 0.16 * h), ends, std.f64.round(w * h / 3000.0), 11.0)
+    if still() || !v.alive { v.veins.full = 3000.0; v.veins.grown = 3000.0 }
+    v.awake = true
+}
+pub fn Vigil.repaint(mut v: Vigil) needs { Web } {
+    if !v.veins.on() { return }
+    let (vein, ground, axis) = (rgb(v.host.look("--vein")), rgb(v.host.look("--bg")), rgb(v.host.look("--axis")))
+    v.lit = rgb(v.host.look("--red"))
+    for k in 0..3 { v.calm[k] = if v.alive { vein[k] } else { ground[k] + (axis[k] * 0.84 + vein[k] * 0.16 - ground[k]) * 0.5 } }
+    v.veins.stale = true
+    v.awake = true
+}
+/// How far the reading has come: `40%`, or `1,200 of 3,000`.
+pub fn App.vigil_come(mut app: App, words: str) {
+    let numbers = [n for n in [number(swap(w, ",", "")) for w in pieces(swap(words, "%", " %"), " ")] if n > 0.0]
+    if numbers.len() > 0 { app.on.vigil.share = max(app.on.vigil.share, numbers[0] / if numbers.len() > 1 { numbers[1] } else { 100.0 }) }
+}
+pub fn Vigil.tick(mut v: Vigil, dt: f64) needs { Web } {
+    let moves = v.alive && !still()
+    if moves {
+        v.veins.full = 1500.0 * v.share
+        v.due -= dt
+        if v.due <= 0.0 { v.due = 0.9; v.veins.beat() }
+        let _ = v.veins.step(dt)
+    }
+    v.veins.draw(v.calm, v.lit)
+    v.awake = moves && Web.connected(v.host)
+}
+pub fn Vigil.end(v: Vigil) needs { Web } { give_back(v.veins.canvas, v.veins.gl) }

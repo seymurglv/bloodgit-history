@@ -1,0 +1,291 @@
+/// Every repository as a drop: how many stars it has, and how many of them came in the month before. Time can be dragged.
+namespace browser
+
+priv const LOW: (f64, f64) = (300.0, 5.0) // where the two scales begin
+priv const BEAD: u64 = 10 // numbers of a drop of blood and strokes to draw it, as in `liquid`
+priv const PARTS: u64 = 2
+priv const FRESH: f64 = 0.1 // a repository that got more than this part of its stars in one month is red
+priv const KIN: u64 = 26 // of the drops nearest to the one under the hand that get its blood
+
+@derive(Copy) priv struct Dot { i: u64, stars: f64, gain: f64, mine: bool, lit: bool, x: f64, y: f64, r: f64, tx: f64 = 0.0, ty: f64 = 0.0 }
+
+/// `glow` is how red each repository is now, and `quiet` how much of its color a drop of blood shows, below 0 for none.
+pub struct StarMap {
+    on: bool = false, stale: bool = false, repos: Vec<Era> = [], tongue: str = "", most: f64 = 1000.0, canvas: El = NONE, above: El = NONE, sheen: El = NONE, veins: Veins = Veins {}, picked: Option<u64> = .None, over: Option<u64> = .None,
+    glow: Vec<f64> = [], quiet: Vec<f64> = [], dots: Vec<Dot> = [], w: f64 = 0.0, h: f64 = 0.0, linked: str = "",
+}
+
+pub fn App.map_page(mut app: App) needs { Web } fails { Stop } {
+    if !app.main.one(".waiting").is() { app.waiting("Drawing the map") }
+    let chooser = app.chooser()?
+    let data = app.need("field")?
+    let days = [day(d).to_f64() for d in items(part(data, "days"))]
+    app.source(days[days.len() - 1].to_i64())
+    app.on.vigil.end()
+    app.on.vigil = Vigil {}
+    app.main.html("<div class='page plain top-page map-page'><div class='reading'><div><h1 class='figure'>Today</h1><p class='note'></p></div><div class='sieve'>$chooser</div></div><div class='ocean'></div><p class='told' aria-live='polite'></p><p class='under'>Each drop is one of the ${num(number(part(data, "tracked")))} repositories tracked here. Right: more stars. Up: more of them in the month before. The tail points to where it came from, and vessels lead to others in the same language.</p></div>")
+    let (host, repos) = (app.main.one(".ocean"), eras_of(part(data, "repos")))
+    let n = repos.len()
+    host.html("<canvas role='img' tabindex='0' aria-label='Map of $n repositories: stars to the right, stars gained in a month upwards. The ranking on the page Top holds the same numbers as a list.'></canvas><canvas class='over' aria-hidden='true'></canvas>")
+    let m = StarMap { on: true, stale: true, tongue: app.on.top.tongue.clone(), canvas: Web.first(host).keep(), above: Web.last(host).keep(), sheen: gloss(), glow: Vec.filled(n, -1.0), quiet: Vec.filled(n, -1.0) }
+    for r in repos { m.most = max(m.most, r.stars[r.stars.len() - 1]) }
+    if app.asks("repo") != "" { let wanted = app.asks("repo"); m.picked = repos.find_index { r => like(r.repo, wanted) } }
+    m.repos = move repos
+    if !still() { m.veins = Veins.behind(host) } // between repositories of one language they lie on the bottom
+    app.on.map = move m
+    app.reel_begin(days, 26.0, app.asks("at"))
+    let w = Web.client_width(host)
+    app.slab_begin(host, 0.6, [(0.0, 170.0, 0.0), (w - 24.0, w, 0.0)])
+    app.on.slab.own = zeros(n * BEAD)
+    app.on.slab.out = zeros(n * PARTS * 6)
+    Web.observe(app.sizes, host)
+    let at = app.on.reel.at
+    app.reel_to(at)
+    app.map_tell()
+}
+pub fn StarMap.fit(mut m: StarMap) needs { Web } { if m.on { m.w = 0.0; m.stale = true } }
+pub fn StarMap.end(m: StarMap) needs { Web } { give_back(m.veins.canvas, m.veins.gl) }
+pub fn App.map_choose(mut app: App) needs { Web } {
+    app.on.map.tongue = app.on.top.tongue.clone()
+    if app.on.map.picked is .Some(i) { if app.on.map.tongue != "" && app.on.map.repos[i].language != app.on.map.tongue { app.map_pick(.None) } }
+    app.on.map.stale = true
+}
+priv fn App.map_pick(mut app: App, i: Option<u64>) needs { Web } {
+    app.on.map.picked = i
+    app.on.map.stale = true
+    app.map_tell()
+    app.keep([("repo", if i is .Some(k) { app.on.map.repos[k].repo.clone() } else { "" })])
+}
+/// One line about the repository one looks at.
+priv fn App.map_tell(app: App) needs { Web } {
+    let m: view StarMap = app.on.map
+    let front: Option<u64> = if m.picked is .Some(_) { m.picked } else { m.over }
+    app.main.one(".told").html(if front is .Some(i) {
+        let (r, (stars, gain)): (view Era, (f64, f64)) = (m.repos[i], m.repos[i].state(app.on.reel, app.on.reel.at))
+        "<a href='/${esc(r.repo)}'>${esc(r.repo)}</a><span>${num(stars)} stars, +${num(gain)} in the month before${when(r.language != "", ", ${esc(r.language)}")}</span>"
+    } else if finger() { "Tap a drop to see the way it took." } else { "Point at a drop to see the way it took, click to keep it." })
+}
+
+/// What a repository had at a moment, and what of it came in the month before, or in each of the last `months` on average.
+priv fn Era.state(e: Era, r: Reel, at: f64, months: f64 = 1.0) -> (f64, f64) {
+    let stars = e.at(at)
+    // The last month in the list isn't over, so a month back is looked for by days.
+    let (day, j) = (r.day_at(at) - 30.0 * months, at.to_u64())
+    while j > 0 && r.days[j] > day { j -= 1 }
+    let before = if r.days[j] > day { -1.0 } else { j.to_f64() + (day - r.days[j]) / (if j + 1 < r.days.len() { r.days[j + 1] - r.days[j] } else { 30.0 }) }
+    (stars, (stars - e.at(before)) / min(months, max(1.0, at - e.from.to_f64())))
+}
+priv fn StarMap.x_of(m: StarMap, stars: f64) -> f64 { 58.0 + std.f64.ln(max(stars, LOW.0) / LOW.0) / std.f64.ln(m.most * 1.25 / LOW.0) * (m.w - 82.0) }
+priv fn StarMap.y_of(m: StarMap, gain: f64) -> f64 { m.h - 48.0 - std.f64.ln(max(gain, LOW.1) / LOW.1) / std.f64.ln(m.most * 0.45 / LOW.1) * (m.h - 74.0) }
+priv fn StarMap.dot(m: StarMap, reel: Reel, i: u64) -> Dot {
+    let (e, small): (view Era, bool) = (m.repos[i], m.w < 640.0)
+    let (stars, gain) = e.state(reel, reel.at)
+    let mine = m.tongue == "" || e.language == m.tongue
+    let d = Dot { i, stars, gain, mine, lit: if m.tongue != "" { mine } else { gain > stars * FRESH }, x: m.x_of(stars), y: m.y_of(gain), r: (if small { 1.8 } else { 2.6 }) + std.f64.sqrt(stars / m.most) * (if small { 6.0 } else { 10.0 }) }
+    // A drop is drawn out towards where it came from.
+    let (had, got) = e.state(reel, max(0.0, reel.at - 1.5))
+    if had >= LOW.0 {
+        let (tx, ty) = (m.x_of(had) - d.x, m.y_of(got) - d.y)
+        let by = min(1.0, d.r * 2.6 / max(0.001, std.f64.hypot(tx, ty)))
+        d.tx = tx * by
+        d.ty = ty * by
+    }
+    d
+}
+
+pub fn App.map_draw(mut app: App, dt: f64) needs { Web } {
+    let (ratio, c) = (min(2.0, Web.pixel_ratio(WORLD)), app.on.slab.colors.clone())
+    let (wet, near) = (app.on.slab.drip.on(), if still() { 1.0 } else { min(1.0, dt / 0.11) })
+    if app.on.map.w == 0.0 {
+        app.on.map.w = Web.client_width(app.on.map.canvas)
+        app.on.map.h = Web.client_height(app.on.map.canvas)
+        for one in [app.on.map.canvas, app.on.map.above] { Web.set_width(one, std.f64.round(app.on.map.w * ratio)); Web.set_height(one, std.f64.round(app.on.map.h * ratio)) }
+    }
+    app.on.map.stale = false
+    if app.on.map.w == 0.0 { return }
+    // Below the blood lie the scales and the drops that are not lit, above it the names.
+    let (p, over) = (Web.context(app.on.map.canvas, "2d", "{}"), Web.context(app.on.map.above, "2d", "{}"))
+    for q in [p, over] { Web.transform(q, ratio, 0.0, 0.0, ratio, 0.0, 0.0); Web.clear_rect(q, 0.0, 0.0, app.on.map.w, app.on.map.h) }
+    app.on.map.scales(p, c)
+    let dots = [app.on.map.dot(app.on.reel, i) for i in 0..app.on.map.repos.len() if app.on.map.repos[i].at(app.on.reel.at) >= LOW.0]
+    let (hot, tongue, front) = ([0u8 for d in dots if d.lit].len(), app.on.map.tongue.clone(), if app.on.map.picked is .Some(_) { app.on.map.picked } else { app.on.map.over })
+    app.main.one(".reading .note").text(if tongue != "" { "$hot $tongue ${if hot == 1 { "repository" } else { "repositories" }} in red" } else { "${dots.len()} repositories. $hot got over a tenth of their stars in one month: the red ones." })
+    app.main.one(".figure").text(if app.on.reel.now() { "Today" } else { month_long(app.on.reel.day()) })
+    if app.on.map.picked is .Some(_) { app.map_tell() }
+    dots = [dots[i] for i in ranked([if d.lit { -1e6 } else { d.r } for d in dots])]
+    let busy = false
+    let had = std.mem.take(mut app.on.map.quiet)
+    app.on.map.quiet = Vec.filled(had.len(), -1.0)
+    for i in 0..had.len() { if wet { app.on.slab.own[i * BEAD + 6] = 0.0 } }
+    for d in dots {
+        let goal: f64 = if d.lit { 1.0 } else { 0.0 }
+        if app.on.map.glow[d.i] < 0.0 { app.on.map.glow[d.i] = goal }
+        if approach(mut app.on.map.glow[d.i], goal, near, 0.02) { busy = true }
+        let (heat, seen, held) = (app.on.map.glow[d.i], if front is .Some(f) && f != d.i { 0.35f64 } else { 1.0f64 }, front == .Some(d.i))
+        if heat < 1.0 { app.on.map.drop(p, d, c.axis, c.panel, (1.0 - heat) * (if tongue != "" { 0.5 } else { 0.8 }) * seen, false) }
+        if heat > 0.0 && wet {
+            let (at, r) = (d.i * BEAD, max(1.6, d.r * (if held { 1.25 } else { 1.0 })) * std.f64.sqrt(heat))
+            let row = [d.x, d.y, 0.0, 0.0, d.x, d.y, r, d.tx, d.ty, if held { 1.0 } else { 0.0 }]
+            for k in if had[d.i] < 0.0 { 0 } else { 4u64 }..BEAD { app.on.slab.own[at + k] = row[k].to_f32() }
+            app.on.map.quiet[d.i] = seen
+        } else if heat > 0.0 { app.on.map.drop(p, d, c.red, c.panel, heat * 0.86 * seen, true) }
+    }
+    if app.on.map.link(dots, front, near * 0.11, c) { busy = true }
+    if front is .Some(i) { app.on.map.trail(over, app.on.reel, i, c, wet) }
+    app.on.map.names(over, dots, front, c)
+    app.on.map.dots = move dots
+    if wet { app.on.slab.stir() }
+    if busy { app.on.map.stale = true }
+}
+/// Hands the red drops to the blood.
+pub fn StarMap.pour(m: StarMap, mut s: Slab) {
+    let (red, ground) = (rgb(s.colors.red), rgb(s.colors.panel))
+    s.drip.fresh()
+    for i in 0..m.quiet.len() { let q = m.quiet[i]; if q > 0.0 { for n in i * PARTS..(i + 1) * PARTS { s.drip.also(s.out[n * 6..n * 6 + 6], [mix(ground[0], red[0], q), mix(ground[1], red[1], q), mix(ground[2], red[2], q)]) } } }
+}
+/// Lets vessels grow to the kin of a repository: from the one under the hand to those nearest to it, or from the biggest of
+/// the chosen language to all of them. Answers whether they still move.
+priv fn StarMap.link(mut m: StarMap, dots: [Dot], front: Option<u64>, dt: f64, c: Ink) -> bool needs { Web } {
+    if !m.veins.on() { return false }
+    let tongue = if m.tongue != "" { m.tongue.clone() } else if front is .Some(i) { m.repos[i].language.clone() } else { "" }
+    let (mine, root): (Vec<Dot>, Option<Dot>) = ([d for d in dots if tongue != "" && m.repos[d.i].language == tongue], .None)
+    for d in mine { if front == .Some(d.i) { root = .Some(d) } }
+    if root is .None && m.tongue != "" { for d in mine { if root is .Some(r) { if d.stars > r.stars { root = .Some(d) } } else { root = .Some(d) } } }
+    let name = if root is .Some(r) { "${r.i} ${m.tongue}" } else { "" }
+    if name != m.linked { m.linked = name; m.veins.fronts = []; m.veins.grown = 0.0; m.veins.beat() }
+    let .Some(r) = root else { m.veins.wither(); m.veins.draw([0.0, 0.0, 0.0], [0.0, 0.0, 0.0]); return false }
+    mine.retain { d => d.i != r.i }
+    mine = [mine[i] for i in ranked([-std.f64.hypot(d.x - r.x, d.y - r.y) for d in mine])]
+    if m.tongue == "" { mine.truncate(KIN) }
+    let ends: Vec<f64> = []
+    for d in mine { ends.push(d.x); ends.push(d.y); ends.push(6.0) }
+    m.veins.grow(0.0, 0.0, m.w, m.h, (r.x, r.y), ends, 0.0, 1.0)
+    let (moves, vein, red) = (m.veins.step(dt), rgb(c.vein), rgb(c.red))
+    m.veins.draw([mix(vein[0], red[0], 0.5), mix(vein[1], red[1], 0.5), mix(vein[2], red[2], 0.5)], red)
+    moves
+}
+priv fn StarMap.scales(m: StarMap, p: El, c: Ink) needs { Web } {
+    let (right, bottom) = (m.w - 24.0, m.h - 48.0)
+    Web.set_font(p, "400 11px ${c.mono}")
+    Web.set_fill(p, c.mute)
+    Web.set_stroke(p, c.line)
+    Web.set_line(p, 1.0)
+    Web.set_baseline(p, "middle")
+    for n in [100.0f64, 1000.0, 10_000.0, 100_000.0] {
+        let (x, y) = (if n < LOW.0 { -99.0 } else { std.f64.round(m.x_of(n)) + 0.5 }, std.f64.round(m.y_of(n)) + 0.5)
+        stroke_line(p, x, 26.0, x, bottom)
+        stroke_line(p, 58.0, y, right, y)
+        Web.set_align(p, "center")
+        Web.fill_text(p, short(n), x, bottom + 14.0)
+        Web.set_align(p, "right")
+        Web.fill_text(p, short(n), 50.0, y)
+    }
+    Web.set_font(p, "460 13px ${c.font}")
+    Web.fill_text(p, "all stars →", right, bottom + 31.0)
+    Web.set_align(p, "left")
+    Web.fill_text(p, "↑ gained in a month", 64.0, 30.0)
+}
+priv fn StarMap.drop(m: StarMap, p: El, d: Dot, color: str, edge: str, alpha: f64, shine: bool) needs { Web } {
+    let (x, y, r) = (d.x, d.y, d.r)
+    Web.set_alpha(p, alpha)
+    Web.set_fill(p, color)
+    Web.begin(p)
+    if std.f64.hypot(d.tx, d.ty) > 1.0 {
+        let way = std.f64.atan2(d.ty, d.tx)
+        let (cos, sin) = (std.f64.cos(way) * r, std.f64.sin(way) * r)
+        Web.arc(p, x, y, r, way + 0.9, way - 0.9 + std.f64.PI * 2.0)
+        Web.bend_to(p, x + cos * 0.9, y + sin * 0.9, x + d.tx + cos, y + d.ty + sin)
+        Web.close_path(p)
+    } else { Web.arc(p, x, y, r, 0.0, 7.0) }
+    Web.fill(p)
+    if shine && r > 2.0 { Web.draw(p, m.sheen, x - r, y - r, r * 2.0, r * 2.0) }
+    Web.set_alpha(p, 1.0) // each keeps its edge where they crowd
+    Web.set_stroke(p, edge)
+    Web.set_line(p, 1.0)
+    Web.stroke(p)
+}
+/// The way a repository took to where it is, with a mark for each year.
+priv fn StarMap.trail(m: StarMap, p: El, reel: Reel, i: u64, c: Ink, wet: bool) needs { Web } {
+    let e: view Era = m.repos[i]
+    let (marks, at): (Vec<(f64, f64, i64)>, f64) = ([], e.from.to_f64())
+    Web.set_stroke(p, c.ink)
+    Web.set_line(p, 1.5)
+    Web.set_join(p, "round")
+    Web.begin(p)
+    while at <= reel.at + 0.001 {
+        let (stars, gain) = e.state(reel, at, if at == reel.at { 1.0 } else { 3.0 })
+        if stars >= LOW.0 {
+            let (x, y) = (m.x_of(stars), m.y_of(gain))
+            Web.line_to(p, x, y)
+            let date = bloodgit.date_of(reel.day_at(at).to_i64())
+            if at % 1.0 == 0.0 && date.month.to_u64() == 12 { marks.push((x, y, date.year.to_i64() % 100)) }
+        }
+        at += 0.5
+    }
+    Web.stroke(p)
+    Web.set_font(p, "400 10px ${c.mono}")
+    Web.set_align(p, "center")
+    let last = (-99.0f64, -99.0f64)
+    for (x, y, year) in marks {
+        dot(p, x, y, 3.6, c.panel)
+        dot(p, x, y, 2.2, c.ink)
+        if std.f64.hypot(x - last.0, y - last.1) < 26.0 { continue }
+        Web.set_fill(p, c.mute)
+        Web.fill_text(p, "’${if year < 10 { "0" } else { "" }}$year", x, y - 11.0)
+        last = (x, y)
+    }
+    if e.at(reel.at) >= LOW.0 && !(wet && m.quiet[i] > 0.0) { let d = m.dot(reel, i); d.r += 1.0; m.drop(p, d, c.red, c.panel, 1.0, true) }
+}
+/// Names for the most telling drops, where there is room.
+priv fn StarMap.names(m: StarMap, p: El, dots: [Dot], front: Option<u64>, c: Ink) needs { Web } {
+    Web.set_font(p, "460 13px ${c.font}")
+    Web.set_baseline(p, "middle")
+    Web.set_align(p, "left")
+    Web.set_join(p, "round")
+    let (list, most, taken): (Vec<Dot>, u64, Vec<(f64, f64, f64)>) = ([d for d in dots if front is .None || front == .Some(d.i)], if m.w < 640.0 { 6 } else { 15 }, [])
+    list = [list[i] for i in ranked([(if d.lit { 2.0 } else { 1.0 }) * d.gain + d.stars * 0.08 for d in list])]
+    list.truncate(most * 3)
+    for d in list {
+        if taken.len() >= most { break }
+        let name = short_name(m.repos[d.i].repo)
+        let wide = Web.width(Web.measure(p, name))
+        for (x, y) in [(d.x + d.r + 6.0, d.y), (d.x - d.r - 6.0 - wide, d.y), (d.x - wide / 2.0, d.y - d.r - 10.0), (d.x - wide / 2.0, d.y + d.r + 10.0)] {
+            if x <= 58.0 || x + wide >= m.w - 2.0 || y <= 16.0 || taken.any({ t => x < t.2 + 5.0 && x + wide > t.0 - 5.0 && std.f64.abs(y - t.1) < 16.0 }) { continue }
+            taken.push((x, y, x + wide))
+            Web.set_line(p, 4.0)
+            Web.set_stroke(p, c.panel)
+            Web.stroke_text(p, name, x, y)
+            Web.set_fill(p, if d.lit || front is .Some(_) { c.ink } else { c.mute })
+            Web.fill_text(p, name, x, y)
+            break
+        }
+    }
+}
+
+// The pointer and the keys
+
+priv fn StarMap.near(m: StarMap, e: El) -> Option<u64> needs { Web } {
+    let (b, found, least): (Box, Option<u64>, f64) = (m.canvas.box(), .None, if said(Web.pointer(e)) == "mouse" { 9.0 } else { 20.0 })
+    for d in m.dots { let far = std.f64.hypot(d.x - Web.client_x(e) + b.x, d.y - Web.client_y(e) + b.y) - d.r; if d.mine && far < least { least = far; found = .Some(d.i) } }
+    found
+}
+pub fn App.map_hand(mut app: App, e: El, inside: bool) needs { Web } {
+    if said(Web.pointer(e)) != "mouse" { return }
+    let over: Option<u64> = if inside { app.on.map.near(e) } else { .None }
+    if over == app.on.map.over { return }
+    app.on.map.over = over
+    app.on.map.canvas.css("cursor", when(over is .Some(_), "pointer"))
+    app.on.map.stale = true
+    app.map_tell()
+}
+pub fn App.map_click(mut app: App, e: El) needs { Web } { let found = app.on.map.near(e); app.map_pick(if found == app.on.map.picked { .None } else { found }) }
+pub fn App.map_key(mut app: App, key: str) -> bool needs { Web } {
+    if key == "Escape" { app.on.map.over = .None; app.map_pick(.None); return true }
+    let way: u64 = match key { "ArrowRight" => 1, "ArrowDown" => 1, "ArrowLeft" => 0, "ArrowUp" => 0, _ => 2 }
+    let list = [i for i in 0..app.on.map.repos.len() if (app.on.map.tongue == "" || app.on.map.repos[i].language == app.on.map.tongue) && app.on.map.repos[i].at(app.on.reel.at) >= LOW.0]
+    if way == 2 || list.is_empty() { return way < 2 }
+    let there: Option<u64> = if app.on.map.picked is .Some(i) { list.find_index({ k => k == i }) } else { .None }
+    let n = list.len()
+    app.map_pick(.Some(list[if there is .Some(k) { (k + (if way == 1 { 1 } else { n - 1 })) % n } else if way == 1 { 0 } else { n - 1 }]))
+    true
+}

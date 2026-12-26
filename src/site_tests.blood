@@ -1,7 +1,7 @@
 /// The whole site, asked over HTTP without a socket.
 namespace bloodgit
 
-priv const TEMPLATE: str = "<title>{{title}}</title><i about=\"{{description}}\" at=\"{{url}}\" shown=\"{{image}}\"></i><main>{{chart}}</main><script type=\"application/json\">{{boot}}</script>"
+priv const TEMPLATE: str = "<title>{{title}}</title><i about=\"{{description}}\" at=\"{{url}}\" shown=\"{{image}}\"></i><main>{{chart}}</main>{{boot}}"
 
 priv layer Busy: Courier { fn send(repo: Repo) fails { Error } { let _ = repo } }
 
@@ -13,7 +13,7 @@ bundle Still = { std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.MemFs, Busy 
 /// else is said to be read right now.
 priv fn ask(req: http.TestReq) -> http.TestRes needs { Courier, std.sys.Clock, std.sys.Fs, std.sys.Random } fails { Error, BadFont, std.sys.IoError } {
     std.sys.Fs.make_dir_all("web")?
-    std.sys.write_text("web/app.js", "let a = 1")?
+    std.sys.write_text("web/start.js", "let a = 1")?
     std.sys.write_text("secret.txt", "secret")?
     let lib = library()
     // A month old, so that its first day can be a jump.
@@ -71,7 +71,7 @@ test "a repository's page carries its chart, its numbers and its picture" {
         assert html.contains("60 stars in 3 days. Half of them came in 1 day.")
         assert html.contains("<path class=\"line s1\"")
         assert html.contains("shown=\"https://site.test/A/One.png\"")
-        assert html.contains("{\"repo/A/One\":{\"repo\":\"a/one\"")
+        assert html.contains("<script type=\"application/json\" data-of=\"repo/A/One\">{\"repo\":\"a/one\"")
     }
 }
 
@@ -121,11 +121,18 @@ test "a release link holds a tag no URL could" {
     }
 }
 
+@derive(std.Json)
+priv struct OvertakeAnswer { day: i64, passer: str, passed: str, stars: u64 }
+@derive(std.Json)
+priv struct ChaseAnswer { passer: str, passed: str, gap: u64, from: i64, to: Option<i64> }
+@derive(std.Json)
+priv struct Compared { repos: Vec<RepoAnswer>, overtakes: Vec<OvertakeAnswer>, chases: Vec<ChaseAnswer> }
+
 test "a comparison keeps the order asked and says who overtook whom" {
     provide { Still } {
         let (status, json) = get("/-/api/compare?repos=b/two,a/one,B/Two")?
         assert status == 200
-        let all = std.json.decode<CompareAnswer>(json)?
+        let all = std.json.decode<Compared>(json)?
         assert [r.repo.clone() for r in all.repos] == ["b/two", "a/one"]
         assert all.overtakes.len() == 0
     }
@@ -174,7 +181,7 @@ test "a drawing says how long it took, and pictures may be kept" {
 
 test "files come from the interface's folder and nowhere else" {
     provide { Still } {
-        assert get("/-/web/app.js")? == (200, "let a = 1")
+        assert get("/-/web/start.js")? == (200, "let a = 1")
         for path in ["/-/web/../secret.txt", "/-/web/%2e%2e/secret.txt", "/-/web/..%2fsecret.txt", "/-/web//secret.txt", "/-/web/nope.js", "/-/web/"] {
             let (status, body) = get(path)?
             assert status >= 400

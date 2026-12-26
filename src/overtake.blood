@@ -71,6 +71,18 @@ priv fn chase(all: [History], behind: u64, ahead: u64) -> Option<Chase> {
     .Some(Chase { passer: behind, passed: ahead, gap, from, to: day_after(all[behind], late) })
 }
 
+/// The numbers of `days`, the earliest day first. There are never more than a few.
+priv fn in_time(days: [i64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..days.len() {
+        out.push(i)
+        let at = i
+        while at > 0 && days[out[at - 1]] > days[i] { out[at] = out[at - 1]; at -= 1 }
+        out[at] = i
+    }
+    out
+}
+
 /// Every overtake that is coming, the nearest first. Two that are level have no one ahead.
 pub fn chases(all: [History]) -> Vec<Chase> {
     let found: Vec<Chase> = []
@@ -80,8 +92,7 @@ pub fn chases(all: [History]) -> Vec<Chase> {
             if chase(all, a, b) is .Some(c) { found.push(c) }
         }
     }
-    found.sort_by({ (x: Chase, y: Chase) -> Ordering => x.from.cmp(y.from) })
-    found
+    [found[i] for i in in_time([c.from for c in found])]
 }
 
 /// Every overtake between any two of the histories, in order of time.
@@ -90,6 +101,5 @@ pub fn overtakes(all: [History]) -> Vec<Overtake> {
     for a in 0..all.len() {
         for b in a + 1..all.len() { between(all, a, b, mut found) }
     }
-    found.sort_by({ (x: Overtake, y: Overtake) -> Ordering => x.day.cmp(y.day) })
-    found
+    [found[i] for i in in_time([o.day for o in found])]
 }

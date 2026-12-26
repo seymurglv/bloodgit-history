@@ -30,6 +30,17 @@ pub enum Command {
         @cli.Command(help: "Folder with the repositories read so far", default: "data")
         data: str,
     },
+    /// Write the site into files, for a host without a server.
+    Build {
+        @cli.Command(positional: true, help: "Folder to write into")
+        out: str,
+        @cli.Command(help: "Folder with the repositories read so far", default: "data")
+        data: str,
+        @cli.Command(help: "Folder with the interface", default: "web")
+        web: str,
+        @cli.Command(help: "The address the site will have, for link previews and search engines", default: "")
+        origin: str,
+    },
 }
 
 /// Names waiting for the reader at most. More are turned away until it catches up.
@@ -127,6 +138,7 @@ pub fn main() -> u8 {
                     std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodgit-history: $path: ${kind.message()}"); 1 }
                 }
             },
+            .Build { out, data, web, origin } => if write_site(Build { data, web, origin, out }) { 0 } else { 1 },
             .Posts { data } => provide { Algolia } {
                 try { if read_all_posts(data)? { 0 } else { 1 } } catch {
                     std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodgit-history: $path: ${kind.message()}"); 1 }

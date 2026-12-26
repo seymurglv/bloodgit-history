@@ -67,12 +67,6 @@ pub struct RepoAnswer {
     as_of: i64,
 }
 
-@derive(std.Json)
-priv struct OvertakeAnswer { day: i64, passer: str, passed: str, stars: u64 }
-@derive(std.Json)
-priv struct ChaseAnswer { passer: str, passed: str, gap: u64, from: i64, to: Option<i64> }
-@derive(std.Json)
-priv struct CompareAnswer { repos: Vec<RepoAnswer>, overtakes: Vec<OvertakeAnswer>, chases: Vec<ChaseAnswer> }
 
 @derive(std.Json, Copy)
 priv struct DayAnswer { day: i64, stars: u64 }
@@ -129,6 +123,12 @@ priv struct StandingAnswer {
 priv struct FoundAnswer { repo: str, description: str, language: str, stars: u64 }
 @derive(std.Json)
 priv struct SearchAnswer { items: Vec<FoundAnswer> }
+
+/// `was` are the names it had before.
+@derive(std.Json)
+priv struct NameAnswer { repo: str, description: str, language: str, stars: u64, was: Vec<str> }
+@derive(std.Json)
+priv struct NamesAnswer { items: Vec<NameAnswer> }
 
 @derive(std.Json)
 priv struct RandomAnswer { repo: str }
@@ -202,18 +202,18 @@ pub fn repo_json(e: Entry) -> str { std.json.encode(repo_answer(e)) }
 
 /// `GET /-/api/compare?repos=A,B`: the repositories in the order asked, who overtook whom, and who is about to.
 pub fn compare_json(entries: [Entry], picked: [u64]) -> str {
-    let all: Vec<History> = [entries[at].history.clone() for at in picked]
-    let names: Vec<str> = [entries[at].repo.to_str() for at in picked]
-    std.json.encode(CompareAnswer {
-        repos: [repo_answer(entries[at]) for at in picked],
-        overtakes: [OvertakeAnswer {
-            day: o.day,
-            passer: names[o.passer].clone(),
-            passed: names[o.passed].clone(),
-            stars: o.stars,
-        } for o in overtakes(all)],
-        chases: [ChaseAnswer { passer: names[c.passer].clone(), passed: names[c.passed].clone(), gap: c.gap, from: c.from, to: c.to } for c in chases(all)],
-    })
+    side_by_side([repo_json(entries[at]) for at in picked], [entries[at].repo.to_str() for at in picked], [entries[at].history.clone() for at in picked])
+}
+priv fn add_item(mut list: str, item: str) { if list != "" { list.push(",") }; list.push(item) }
+
+/// The same from answers that are there already. Without a server the page works it out itself. A name holds nothing
+/// that JSON would have to escape.
+pub fn side_by_side(answers: [str], names: [str], all: [History]) -> str {
+    let (repos, passed, coming) = ("", "", "")
+    for a in answers { add_item(mut repos, a) }
+    for o in overtakes(all) { add_item(mut passed, "{\"day\":${o.day},\"passer\":\"${names[o.passer]}\",\"passed\":\"${names[o.passed]}\",\"stars\":${o.stars}}") }
+    for c in chases(all) { add_item(mut coming, "{\"passer\":\"${names[c.passer]}\",\"passed\":\"${names[c.passed]}\",\"gap\":${c.gap},\"from\":${c.from},\"to\":${if c.to is .Some(day) { "$day" } else { "null" }}}") }
+    "{\"repos\":[$repos],\"overtakes\":[$passed],\"chases\":[$coming]}"
 }
 
 /// The last day of any history: today, as far as the shelf knows.
@@ -303,16 +303,16 @@ pub fn top_json(entries: [Entry], order: Order, language: Option<str> = .None) -
     std.json.encode(TopAnswer { tracked, as_of, period, items })
 }
 
+priv fn found_answer(e: Entry) -> FoundAnswer { FoundAnswer { repo: e.repo.to_str(), description: e.description.clone(), language: e.language.clone(), stars: e.history.total() } }
+
 /// `GET /-/api/find?q=TEXT`
-pub fn search_json(entries: [Entry], typed: str) -> str {
-    std.json.encode(SearchAnswer {
-        items: [FoundAnswer {
-            repo: entries[at].repo.to_str(),
-            description: entries[at].description.clone(),
-            language: entries[at].language.clone(),
-            stars: entries[at].history.total(),
-        } for at in search(entries, typed)],
-    })
+pub fn search_json(entries: [Entry], typed: str) -> str { std.json.encode(SearchAnswer { items: [found_answer(entries[at]) for at in search(entries, typed)] }) }
+
+/// Everybody, whoever has the most stars first. Without a server the page looks for names itself.
+pub fn names_json(entries: [Entry]) -> str {
+    let all = [NameAnswer { repo: e.repo.to_str(), description: e.description.clone(), language: e.language.clone(), stars: e.history.total(), was: e.aliases.clone() } for e in entries]
+    all.sort_by({ a, b => b.stars.cmp(a.stars) })
+    std.json.encode(NamesAnswer { items: move all })
 }
 
 /// `GET /-/api/random`

@@ -1,0 +1,9 @@
+/// The program behind the page: `start.js` starts it and tells it what happens.
+namespace page
+
+@export("start")
+pub fn start() -> u64 needs { browser.Web } { std.hot.box_new<browser.App>(browser.App.start()) }
+
+/// `what` says what happened, `it` is the event or what an answer came with.
+@export("event")
+pub fn event(app: u64, what: u32, it: browser.El) needs { browser.Web } { std.hot.with_box_mut<browser.App, ()>(app, { mut app => app.on(what, it) }) }

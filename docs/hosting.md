@@ -14,16 +14,16 @@ The server speaks plain HTTP on 127.0.0.1. On the internet, put a proxy that han
 
 ## Without a server
 
-The site also works as plain files. The program is then WebAssembly in the visitor's browser: it asks GitHub from there, works everything out and draws the pictures.
+The site also works as plain files. Every page, picture and answer about the repositories in `data/` is then a file, 460 repositories in 15 seconds. Any other repository is read from GitHub by the visitor's own browser, with the same code as WebAssembly.
 
 ```sh
-node static/build.mjs dist                     # dist/site, from the repositories in data/; needs only Node.js 22
+./bloodgit-history build dist/site --origin https://example.com   # from the repositories in data/
 ```
 
-`vercel.json` holds the addresses and headers for Vercel, and shows what another host has to do. Keep its content policy: a visitor's token is in the page's storage, so no foreign script may run there.
+`vercel.json` holds the addresses and headers for Vercel, and shows what another host has to do. Vercel has no Blood compiler, so build here and send the result: `vercel build`, then `vercel deploy --prebuilt --archive=tgz`. Keep its content policy: a visitor's token is in the page's storage, so no foreign script may run there.
 
 Without a token GitHub answers a browser 60 requests an hour, which is enough for about five repositories. A visitor can add their own token once, behind the key at the top. It stays in that browser and goes only to `api.github.com`; it needs no scopes. Repositories that were read stay in the browser too.
 
 Two things need the server: a picture in a README that keeps itself up to date, and a link picture for a repository that isn't in `data/`.
 
-After a change in `src/`, compile the program again with `static/engine.sh static/engine.wasm`. This takes about two minutes and needs npm for [Binaryen](https://github.com/WebAssembly/binaryen).
+The two programs for the browser, `web/page.wasm` and `web/engine.wasm`, are tracked. After a change in Blood compile them again with `scripts/web.sh`, in about 15 seconds.

@@ -27,7 +27,7 @@ priv layer Tab(desk: std.sync.Shared<std.sync.Mutex<Desk>>, token: bool, broken:
 }
 
 /// Reads as the page does, and says in how many runs and with how many questions at once.
-priv fn read_all(library: std.sync.Shared<std.sync.Mutex<Library>>, name: str, token: bool, broken: u64) -> (Record, u64, u64) needs { std.tasks.Tasks } fails { Error } {
+priv fn read_all(name: str, token: bool, broken: u64) -> (Record, u64, u64) needs { std.tasks.Tasks } fails { Error } {
     let desk = std.sync.Shared.new_mutex(Desk { sent: [], here: [] })
     defer std.sync.Shared.release_mutex(move desk)
     provide { Tab(desk, token, broken) } {
@@ -38,7 +38,7 @@ priv fn read_all(library: std.sync.Shared<std.sync.Mutex<Library>>, name: str, t
                 for question in d.sent { d.here.push(question.clone()) }
                 d.sent = []
             })
-            if read_again(library, Repo.parse(name)?, NOW)? is .Some(record) { return (record, desk.with_mutex({ mut d => d.runs }), desk.with_mutex({ mut d => d.most })) }
+            if read_again(Repo.parse(name)?, NOW)? is .Some(record) { return (record, desk.with_mutex({ mut d => d.runs }), desk.with_mutex({ mut d => d.most })) }
         }
     }
     fail .Busy
@@ -46,9 +46,7 @@ priv fn read_all(library: std.sync.Shared<std.sync.Mutex<Library>>, name: str, t
 
 test "a reading that is run again until nothing is missing finds what one that waits would" {
     provide { std.tasks.PoolTasks } {
-        let shared = std.sync.Shared.new_mutex(library())
-        defer std.sync.Shared.release_mutex(move shared)
-        let (record, runs, most) = read_all(shared, "old/name", true, 200)?
+        let (record, runs, most) = read_all("old/name", true, 200)?
         let waited = provide { Pretend(true) } { read_repo(Repo.parse("old/name")?, NOW, { _, _ => () })? }
         assert record.daily == waited.daily && record.releases == waited.releases
         assert record.repo == "New/Name" && record.aliases == ["old/name"]
@@ -56,39 +54,21 @@ test "a reading that is run again until nothing is missing finds what one that w
         assert record.pulse is .Some(_)
         // The history, the total, the posts and the activity follow one another; the pages of a history don't.
         assert runs <= 6 && most == 4
-        provide { Offline } { assert shared.with_mutex({ mut lib => try lib.get(Repo.parse("old/name")?, NOW) }) == .Ok(0) }
     }
 }
 
-test "without a token the reading knows less, and is made anew with one" {
-    provide { std.tasks.PoolTasks, Offline } {
-        let shared = std.sync.Shared.new_mutex(library())
-        defer std.sync.Shared.release_mutex(move shared)
-        let (record, _, _) = read_all(shared, "New/Name", false, 200)?
+test "without a token the reading knows less" {
+    provide { std.tasks.PoolTasks } {
+        let (record, _, _) = read_all("New/Name", false, 200)?
         assert record.pulse is .None && record.releases == []
-        shared.with_mutex({ mut lib =>
-            assert lib.shelf.holds("new/name")
-            lib.change_token(false)
-            assert lib.shelf.holds("new/name")
-            lib.change_token(true)
-            assert !lib.shelf.holds("new/name")
-        })
     }
 }
 
-test "a failure counts only when no answer is missing, and a new token forgets it" {
-    provide { std.tasks.PoolTasks, Offline } {
-        let shared = std.sync.Shared.new_mutex(library())
-        defer std.sync.Shared.release_mutex(move shared)
-        let gone = Repo.parse("gone/one")?
-        assert (try read_all(shared, "gone/one", true, 200)) is .Err(.NotFound)
-        assert shared.with_mutex({ mut lib => try lib.get(gone, NOW) }) == .Err(.NotFound)
+test "a failure counts only when no answer is missing" {
+    provide { std.tasks.PoolTasks } {
+        assert (try read_all("gone/one", true, 200)) is .Err(.NotFound)
         for (status, error) in [(401u64, Error.BadToken), (403, Error.Refused { until: 1798029000 })] {
-            shared.with_mutex({ mut lib => lib.change_token(true) })
-            assert (try read_all(shared, "New/Name", true, status)) is .Err(got) && got == error
+            assert (try read_all("New/Name", true, status)) is .Err(got) && got == error
         }
-        assert (try read_all(shared, "New/Name", true, 200)) == .Err(.Refused { until: 1798029000 })
-        shared.with_mutex({ mut lib => lib.change_token(true) })
-        assert (try read_all(shared, "New/Name", true, 200)) is .Ok(_)
     }
 }

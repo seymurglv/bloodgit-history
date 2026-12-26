@@ -1,0 +1,57 @@
+/// The bar with the buttons of a chart. A button in it does not open a window: the bar itself grows into what was asked for.
+namespace browser
+
+priv fn icon(name: str) -> str {
+    let (solid, path) = match name {
+        "play" => (true, "M5 3.2v9.6l8-4.8z"),
+        "stop" => (true, "M4 4h8v8H4z"),
+        "drop" => (true, "M8 2.2c2.6 3.3 4 5.2 4 7.1a4 4 0 0 1-8 0c0-1.9 1.4-3.8 4-7.1z"),
+        "film" => (false, "M2.5 4.5h7.5v7H2.5zM10 7l3.5-2v6L10 9"),
+        "chart" => (false, "M2.5 12.5c3-.4 4-2 5-4.5s2-4 6-4.5"),
+        _ => (false, "M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6M10.2 3.2v3.6M5.8 9.2v3.6"),
+    }
+    "<svg aria-hidden='true' width='16' height='16' viewBox='0 0 16 16'${when(solid, " class='solid'")}><path d='$path'/></svg>"
+}
+pub fn cross(size: u64) -> str { "<svg aria-hidden='true' width='$size' height='$size' viewBox='0 0 12 12'><path d='M2 2l8 8M10 2l-8 8'/></svg>" }
+
+pub struct Dock { host: El = NONE, skin: El = NONE, bar: El = NONE, tray: El = NONE, shown: str = "" }
+
+/// `buttons`: name, icon and label of each. `extra` stands beside them. The bar is at the foot of `home`, or of the window.
+pub fn Dock.new(home: El, buttons: [(str, str, str)], extra: str = "") -> Dock needs { Web } {
+    let host = if home.is() { home.add("div", "dock inside") } else { Web.body(document()).add("div", "dock") }
+    host.html("<div class='skin'><div class='bar' role='toolbar' aria-label='Chart'>${each(buttons, { _, b => "<button type='button' data-name='${b.0}' data-do='dock ${b.0}'${when(b.0 == "view" || b.0 == "video", " aria-expanded='false'")}>${icon(b.1)}<span>${b.2}</span></button>" })}$extra</div><div class='tray' role='dialog' inert></div></div>")
+    Dock { host: host.keep(), skin: host.one(".skin").keep(), bar: host.one(".bar").keep(), tray: host.one(".tray").keep() }
+}
+pub fn Dock.button(d: Dock, name: str) -> El needs { Web } { d.bar.one("[data-name=$name]") }
+
+/// The skin takes the size of what is in it.
+pub fn Dock.fit(d: Dock) needs { Web } {
+    let el = if d.shown != "" { d.tray.one(".sheet") } else { d.bar }
+    if !el.is() { return }
+    d.skin.css("width", "${num(Web.offset_width(el))}px")
+    d.skin.css("height", "${num(Web.offset_height(el))}px")
+}
+/// Grows into a sheet with `content`.
+pub fn Dock.open(mut d: Dock, name: str, title: str, content: str) needs { Web } {
+    d.shown = name.clone()
+    d.tray.set("aria-label", title)
+    d.tray.html("<div class='sheet'><div class='sheet-head'><b>$title</b><button type='button' class='shut' data-do='dock close' aria-label='Close'>${cross(12)}</button></div><div class='sheet-body'>$content</div></div>")
+    d.turn(name, true)
+    if !finger() { d.tray.one("input, .sheet-body button").focus() }
+}
+priv fn Dock.turn(d: Dock, name: str, open: bool) needs { Web } {
+    d.bar.flag("inert", open)
+    d.tray.flag("inert", !open)
+    d.host.mark("open", open)
+    d.button(name).set("aria-expanded", "$open")
+    d.fit()
+}
+pub fn Dock.close(mut d: Dock, back: bool) needs { Web } {
+    if d.shown == "" { return }
+    let name = std.mem.take(mut d.shown)
+    d.turn(name, false)
+    if back { d.button(name).focus() }
+}
+/// Changes a button's words and icon, for example while the chart plays.
+pub fn Dock.label(d: Dock, name: str, words: str, picture: str) needs { Web } { d.button(name).html("${icon(picture)}<span>$words</span>"); d.fit() }
+pub fn Dock.show(d: Dock, name: str, on: bool) needs { Web } { d.button(name).flag("hidden", !on); d.fit() }

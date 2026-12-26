@@ -1,0 +1,270 @@
+/// A chart with everything one can do to it: the names above it, which one can light, take off and add to, and the bar at its foot.
+namespace browser
+
+/// Reads histories and puts them on the chart. Only the latest wish counts. What is wrong is said at `oops`.
+pub fn App.change(mut app: App, names: [str], oops: El = NONE, busy: El = NONE) needs { Web } {
+    oops.text("")
+    app.main.one("[data-board]").set("aria-busy", "true")
+    app.begin(Job { task: .Board, names: [n.clone() for n in names], oops: oops.keep(), busy: busy.keep() })
+}
+pub fn App.board(mut app: App, names: [str]) needs { Web } fails { Stop } {
+    let (lives, passes, chases): (Vec<Life>, Vec<Pass>, Vec<Pass>) = ([], [], [])
+    if names.len() == 1 { lives.push(Life.read(app.need("repo/${names[0]}")?)) }
+    if names.len() > 1 {
+        let data = app.need("compare?repos=${listed_in(names)}")?
+        lives = [Life.read(r) for r in items(part(data, "repos"))]
+        passes = passes_of(part(data, "overtakes"))
+        chases = passes_of(part(data, "chases"))
+    }
+    let (host, more, first) = (app.main.one("[data-board]"), app.chart.on && lives.len() > app.chart.count, !app.chart.on)
+    if lives.len() > 0 { app.source(lives[0].as_of) }
+    if first {
+        host.html("<div data-lineup></div><div data-explorer></div><div class='passes' data-passes></div>")
+        app.line_new()
+        app.chart.open(host.one("[data-explorer]"))
+        app.chart.linked = app.chart.fixed == ""
+    }
+    app.chart.set_lives(move lives, move passes, move chases)
+    if first {
+        app.view_from_address()
+        Web.observe(app.sizes, app.chart.stage)
+        app.chart.measure()
+        app.dock = Dock.new(host.up(".large"), [("play", "play", "Play"), ("spill", "drop", "Spill"), ("view", "tune", "View")])
+        app.dock.show("play", !still())
+        app.dock.show("spill", false)
+        Web.observe(app.sizes, app.dock.bar)
+        app.ink_begin()
+    } else if more { let last = app.chart.count - 1; app.chart.light(app.chart.lines[last].life.repo.clone()) }
+    host.flag("aria-busy", false)
+    app.board_changed(first)
+}
+
+/// The names on the chart or in the race, and their languages.
+pub fn App.names(app: App) -> Vec<str> { if app.race.on { [l.repo.clone() for l in app.race.run.lives] } else { app.chart.repos() } }
+pub fn App.tongues(app: App) -> Vec<str> { if app.race.on { [l.language.clone() for l in app.race.run.lives] } else { [app.chart.lines[i].life.language.clone() for i in 0..app.chart.count] } }
+
+/// Puts other repositories next to those that are there.
+pub fn App.add(mut app: App, repos: [str]) needs { Web } {
+    let (names, oops) = (app.names(), app.seek_oops())
+    let fresh = [r.clone() for r in repos if !names.any({ n => like(n, r) })]
+    if fresh.is_empty() { oops.text("It is already here."); return }
+    if names.len() + fresh.len() > MOST { oops.text("Five is the most that stays readable. Take one off first."); return }
+    for r in fresh { names.push(r.clone()) }
+    app.set_names(names, oops)
+}
+/// Shows other repositories: on the same page, or for the race on a new one.
+pub fn App.set_names(mut app: App, names: [str], oops: El = NONE) needs { Web } { if app.page() == "race" { app.go("/race?repos=${listed_in(names)}") } else { app.change(names, oops) } }
+
+// The names above the chart
+
+pub fn App.line_new(mut app: App) needs { Web } {
+    let host = app.main.one("[data-lineup]")
+    host.mark("lineup", true)
+    host.html("<ul class='chips'></ul><div class='adder'><button type='button' class='add' data-do='add' aria-expanded='false'><i aria-hidden='true'></i><span></span></button>
+<div class='add-field' hidden>${field("add", "Name, owner/name or link", "Add a repository", "lineup-list", "find")}<div class='found'><ul id='lineup-list' role='listbox' aria-label='Repositories'></ul><p class='oops' role='alert'></p><div class='sets'>${sets_html()}</div></div></div></div><button type='button' class='quiet undo' data-do='undo' hidden></button><span class='extra'></span>")
+    app.on.line = host.keep()
+    app.on.lined = []
+}
+/// Writes the names. `lit` is the red one.
+pub fn App.line_show(mut app: App, lit: str) needs { Web } {
+    let (names, fixed, old) = (app.names(), app.chart.fixed.clone(), app.on.lined.clone())
+    let labels = names_of(names)
+    let chips = app.on.line.one(".chips")
+    chips.flag("hidden", names.is_empty() || names.len() == 1 && fixed != "")
+    chips.html(each(names, { i, n => {
+        let (name, label) = (esc(n), esc(labels[i]))
+        let tone = if app.race.on { "var(--tone-${i + 1})" } else { app.chart.tone(n) }
+        let inside = if app.race.on { "<span title='$name' style='--tone:$tone'><i aria-hidden='true'></i>$label</span>" } else { "<button type='button' data-do='light $name' title='$name' aria-pressed='false' style='--tone:$tone'><i aria-hidden='true'></i>$label</button>" }
+        "<li data-repo='$name'${when(!old.is_empty() && !old.contains(n), " class='fresh'")}>$inside${when(!like(n, fixed), "<button type='button' class='drop' data-do='drop $name' aria-label='Take $name off'>${cross(10)}</button>")}</li>"
+    } }))
+    let button = app.on.line.one(".add")
+    button.flag("disabled", names.len() >= MOST)
+    button.one("span").html(if names.len() >= MOST { "Five is the most" } else if names.len() == 1 { "Compare<span> with another</span>" } else if names.len() > 0 { "Add another" } else { "Add a repository" })
+    if names.len() >= MOST { app.line_close(true) }
+    let list = listed_in(names)
+    app.on.line.one(".extra").html(when(names.len() > 1, if app.race.on { "<a href='/compare?repos=$list'>See the chart</a>" } else { "<button type='button' class='quiet lined' data-do='align' data-align aria-pressed='${app.chart.aligned}'>From day one</button><a href='/race?repos=$list'>Race them</a>" }))
+    app.on.line.one(".undo").flag("hidden", app.on.undo.is_empty())
+    app.on.lined = move names
+    app.line_light(lit)
+}
+pub fn App.line_light(app: App, lit: str) needs { Web } {
+    for li in app.on.line.one(".chips").children() { let on = li.attr("data-repo") == lit; li.mark("lit", on); li.one("[data-do^=light]").set("aria-pressed", "$on") }
+    app.on.line.one("[data-align]").set("aria-pressed", "${app.chart.aligned}")
+}
+pub fn App.line_open(mut app: App) needs { Web } {
+    if app.page() == "home" { app.main.one(".ask input").focus(); return }
+    app.on.line.one(".add").flag("hidden", true)
+    app.on.line.one(".add-field").flag("hidden", false)
+    let input = app.on.line.one("input")
+    Web.set_value(input, "")
+    app.seek_in(input)
+    app.seek_oops().text("")
+    input.focus()
+    app.begin(Job { task: .Look })
+}
+pub fn App.line_close(mut app: App, back: bool) needs { Web } {
+    let box = app.on.line.one(".add-field")
+    if !box.is() || box.has("hidden") { return }
+    box.flag("hidden", true)
+    let button = app.on.line.one(".add")
+    button.flag("hidden", false)
+    if back { (if button.has("disabled") { app.on.line.one(".chips button") } else { button }).focus() }
+}
+/// Takes a repository off the chart. There is a way back until the next change.
+pub fn App.drop(mut app: App, name: str) needs { Web } {
+    let names = app.names()
+    let undo = app.on.line.one(".undo")
+    app.on.undo = names.clone()
+    undo.text("Put ${short_name(name)} back")
+    app.set_names([n.clone() for n in names if n != name])
+    let rest = app.on.line.all(".drop")
+    (if rest.len() > 0 { rest[rest.len() - 1] } else { app.on.line.one(".add") }).focus()
+}
+
+// What the bar opens, and pictures
+
+pub fn slip(name: str, label: str, items: [(str, str)], on: str) -> str {
+    "<div class='slip' role='group' aria-label='$label' data-slip='$name'>${each(items, { _, i => "<button type='button' value='${i.0}' aria-pressed='${i.0 == on}'>${i.1}</button>" })}<i aria-hidden='true'></i></div>"
+}
+pub fn App.view_tray(mut app: App) needs { Web } {
+    let c: view Chart = app.chart
+    let ways = "<div><dt>Count</dt><dd>${slip("mode", "What to count", [("total", "All stars"), ("daily", "Per day")], if c.daily { "daily" } else { "total" })}</dd></div>${when(c.count > 1, "<div><dt>Line up</dt><dd>${slip("align", "Line up by", [("date", "By date"), ("start", "From day one")], if c.aligned { "start" } else { "date" })}</dd></div>")}<div><dt>Scale</dt><dd>${slip("scale", "Scale", [("linear", "Even"), ("log", "Log")], if c.log { "log" } else { "linear" })}</dd></div>"
+    app.dock.open("view", "View", "<dl class='ways'>$ways</dl><div class='two'><button type='button' class='wide' data-do='png'>Save as picture</button><button type='button' class='wide' data-do='link'>Copy link</button></div>")
+    Web.observe(app.sizes, app.dock.tray.one(".sheet"))
+    app.glides()
+}
+/// Puts the red marks of all rows of buttons where they belong.
+pub fn App.glides(app: App) needs { Web } { for s in document().all(".slip") { glide(s) } }
+
+/// Says something on a button for two seconds.
+pub fn App.say(mut app: App, button: El, words: str) needs { Web } {
+    if button.attr("data-label") == "" { button.set("data-label", button.words()) }
+    button.text(words)
+    app.later(2000.0, .Words { el: button.keep(), text: button.attr("data-label") })
+}
+pub fn App.to_clipboard(mut app: App, button: El, what: str) needs { Web } {
+    let el = button.keep()
+    let (done, failed) = (app.act(.Say { el, text: "Copied" }), app.act(.Say { el, text: "Select the text to copy it" }))
+    let promise = Web.write_text(Web.clipboard(Web.navigator(WORLD)), what)
+    Web.then(promise, done, failed)
+}
+/// Gives a file to the visitor.
+pub fn download(url: str, file: str) needs { Web } { let a = Web.create(document(), "a"); a.set("href", url); a.set("download", file); Web.click(a) }
+
+pub fn App.png(mut app: App, button: El) needs { Web } {
+    let names = app.chart.repos()
+    if names.is_empty() { return }
+    let file = "${if names.len() == 1 { swap(names[0], "/", "-") } else { "star-history" }}.png"
+    let canvas = app.chart.picture(joined(names, ", "), "${said(Web.host(Web.location(WORLD)))}  /  GitHub stars up to ${day_long(app.chart.lines[0].life.as_of)}")
+    Web.to_blob(canvas, app.act(.Picture { file, el: button.keep() }))
+}
+
+/// A window with the page's link, the picture that comes with it, and the README code.
+pub fn App.share_html(app: App, repo: str) -> str needs { Web } {
+    let (origin, save) = (said(Web.origin(Web.location(WORLD))), when(app.still, " <button type='button' class='wide' data-do='save'>Save picture</button>"))
+    "<dialog class='embed' aria-labelledby='share-title'><div class='stack'><div class='split close'><h2 class='lesser' id='share-title'>Share</h2><button type='button' class='quiet' data-do='close'>Close</button></div>
+${slip("share", "What to share", [("link", "Link"), ("readme", "README")], "link")}
+<div class='panes'><div class='stack' data-pane='link'><p class='mute'>${if app.still { "The link opens this chart for anybody. The picture is yours to post beside it." } else { "Chats and social networks show this picture with the link." }}</p><img data-src='/$repo.png' alt='Picture with the star history of $repo' width='1200' height='630'><code></code><div><button type='button' class='wide' data-do='copy'>Copy link</button>$save</div></div>
+<div class='stack' data-pane='readme' inert><p class='mute'>${if app.still { "The chart as it is today. Save it beside your README, and add this line." } else { "This chart stays up to date in your README." }}</p><img data-src='/$repo.svg' alt='Star history of $repo' width='800' height='360'><code>${app.embed(repo)}</code><div><button type='button' class='wide' data-do='copy'>Copy Markdown</button>$save</div></div></div></div></dialog>"
+}
+/// The line for a README.
+pub fn App.embed(app: App, repo: str) -> str needs { Web } {
+    let origin = said(Web.origin(Web.location(WORLD)))
+    "[![Star history of $repo](${if app.still { "${swap(repo, "/", "-")}-stars.svg" } else { "$origin/$repo.svg" }})]($origin/$repo)"
+}
+pub fn App.share_pane(mut app: App, name: str) needs { Web } {
+    for pane in app.main.all("dialog [data-pane]") { pane.flag("inert", pane.attr("data-pane") != name) }
+    let img = app.main.one("dialog [data-pane=$name] img")
+    if !img.has("src") { app.picture(img, img.attr("data-src")) } // loaded only when seen
+}
+pub fn App.share(mut app: App) needs { Web } {
+    let place = Web.location(WORLD)
+    app.main.one("dialog [data-pane=link] code").text("${said(Web.origin(place))}${app.address}")
+    app.share_pane("link")
+    Web.show_modal(app.main.one("dialog"))
+    app.glides()
+}
+
+/// The chart as a picture, with a title and the site's name.
+pub fn Chart.picture(mut c: Chart, title: str, note: str) -> El needs { Web } {
+    let (w, h, head, foot): (f64, f64, f64, f64) = (1200.0, 500.0, 112.0, 52.0)
+    let canvas = Web.create(document(), "canvas")
+    Web.set_width(canvas, w * 2.0)
+    Web.set_height(canvas, (head + h + foot) * 2.0)
+    let p = Web.context(canvas, "2d", "{}")
+    Web.scale(p, 2.0, 2.0)
+    Web.set_fill(p, c.ink.panel)
+    Web.fill_rect(p, 0.0, 0.0, w, head + h + foot)
+    Web.set_baseline(p, "middle")
+    Web.set_fill(p, c.ink.ink)
+    let size = 34.0
+    loop {
+        Web.set_font(p, "500 ${num(size)}px ${c.ink.font}")
+        size -= 2.0
+        if Web.width(Web.measure(p, title)) <= w - 80.0 || size <= 16.0 { break }
+    }
+    Web.fill_text(p, title, 40.0, 58.0)
+    Web.set_font(p, "400 13px ${c.ink.mono}")
+    Web.set_fill(p, c.ink.mute)
+    Web.fill_text(p, note, 40.0, head + h + 16.0)
+    // The chart is drawn as if it were that big, and nobody pointed at it.
+    c.stop()
+    c.unpin()
+    let (wide, high, now, ticks) = (c.w, c.h, c.now, std.mem.take(mut c.ticks))
+    c.w = w - 40.0
+    c.h = h
+    c.now = c.goal
+    c.cursor = .None
+    c.box = frame_of(c.w, c.h, c.aside)
+    let box = c.box
+    Web.translate(p, 20.0, head)
+    let _ = c.draw_axes(p, 1.0)
+    if c.inked { let share = box.bottom / h; Web.draw_part(p, poured(c), 0.0, 0.0, c.w * 2.0, h * 2.0 * share, 0.0, 0.0, c.w, box.bottom) }
+    // The fade at the edges would also rub out the background, so the lines are drawn apart.
+    let layer = Web.create(document(), "canvas")
+    Web.set_width(layer, c.w * 2.0)
+    Web.set_height(layer, h * 2.0)
+    let q = Web.context(layer, "2d", "{}")
+    Web.scale(q, 2.0, 2.0)
+    c.draw_lines(q)
+    Web.draw(p, layer, 0.0, 0.0, c.w, h)
+    Web.set_align(p, "left")
+    let order = c.falling()
+    let y = -100.0
+    for i in order {
+        y = max(c.lines[i].end_y, y + 22.0)
+        let lit = i == c.top()
+        dot(p, box.right + 18.0, y, 4.0, if lit { c.ink.red } else { c.ink.tones[c.lines[i].tone] })
+        Web.set_font(p, "500 14px ${c.ink.font}")
+        Web.set_fill(p, if lit { c.ink.red } else { c.ink.ink })
+        let name = if c.names[i].len() > 14 { "${c.names[i][0..13]}…" } else { c.names[i].clone() }
+        Web.fill_text(p, name, box.right + 30.0, y)
+        let after_name = Web.width(Web.measure(p, name))
+        Web.set_fill(p, c.ink.mute)
+        Web.fill_text(p, c.value_of(i), box.right + 38.0 + after_name, y)
+    }
+    c.w = wide
+    c.h = high
+    c.now = now
+    c.ticks = move ticks
+    c.awake = true
+    canvas
+}
+/// The plus beside a repository in a list: puts it on the chart, or takes it off.
+pub fn App.put_there(mut app: App, button: El, repo: str) needs { Web } {
+    let (names, oops) = (app.names(), app.main.one("[data-block=rising] .oops"))
+    // The example gives way to what is asked for.
+    if app.on.example { app.change([repo.clone()], oops, button); return }
+    if names.any({ n => like(n, repo) }) { app.change([n.clone() for n in names if !like(n, repo)], oops, button) } else if names.len() >= MOST { oops.text("Five is the most that stays readable. Take one off first."); button.again("no"); return } else { names.push(repo.clone()); app.change(names, oops, button) }
+    app.on.together = app.page() == "repo"
+}
+/// Saves the picture that is on the page, wherever it was drawn.
+pub fn App.save(mut app: App, button: El) needs { Web } { let img = button.up("[data-pane], .readme").one("img"); let from = img.attr("data-src"); download(img.attr("src"), if from.ends_with(".png") { "star-history.png" } else { "stars.svg" }); app.say(button, "Saved") }
+pub fn App.entered(mut app: App, job: Job) needs { Web } fails { Stop } {
+    let names = app.names_in(job.text.trim())?
+    if names.is_empty() { job.oops.text("Type it as owner/name, for example oven-sh/bun."); app.seek.input.set("aria-invalid", "true"); app.seek.input.focus(); return }
+    if app.seek.at == .Chart { app.add(names) } else if app.page() != "home" || !app.chart.on { app.go(if app.page() == "home" { "/?repos=${listed_in(names)}" } else { "/${names[0]}" }) } else if app.on.example { app.change(names, job.oops, job.busy) } else {
+        let there = app.names()
+        if there.find_index({ n => like(n, names[0]) }) is .Some(i) { app.choose("chart", false); app.chart.light(there[i]) } else { app.add(names) }
+    }
+}

@@ -31,30 +31,20 @@ pub layer RelayNews: HackerNews needs { Answers } {
 /// What was found out, if it was: the site does without posts and activity when it has to, and says so.
 priv fn known<T>(move found: Result<T, Error>) -> Option<T> { match move found { .Ok(value) => .Some(value), .Err(_) => .None } }
 
-/// Runs the reading of a repository once more, and puts it on the shelf when it is complete. Returns what was
-/// read, or nothing as long as answers are missing. `now` is the moment the reading began, in Unix seconds:
-/// every run has to ask the same. The site in `static/` calls this.
-priv fn read_again(library: std.sync.Shared<std.sync.Mutex<Library>>, repo: Repo, now: i64) -> Option<Record>
-    needs { Answers, std.tasks.Tasks } fails { Error } {
-    if library.with_mutex({ mut lib => lib.call_off(repo, now) }) is .Some(until) { fail .Refused { until } }
+/// Runs the reading of a repository once more. Returns what was read, or nothing as long as answers are missing.
+/// `now` is the moment the reading began, in Unix seconds: every run has to ask the same.
+pub fn read_again(repo: Repo, now: i64) -> Option<Record> needs { Answers, std.tasks.Tasks } fails { Error } {
     try {
         provide { RelayGitHub, RelayNews } {
-            let record = read_repo(repo, now, { done, pages => note_progress(library, repo, done, pages) })?
+            let record = read_repo(repo, now, { _, _ => () })?
             let today = Repo.parse(record.repo)?
-            record.aliases = library.with_mutex({ mut lib => lib.shelf.other_names(repo, today) })
+            if today.key() != repo.key() { record.aliases = [repo.key()] }
             record.posts = known(try read_posts(Haunts.of(today, record.aliases, record.homepage)))
             record.pulse = if Answers.has_token() { known(try ask_pulse(today, now)) } else { .None }
-            if Answers.missing() { return .None }
-            let entry = Entry.from_record(record)?
-            let _ = library.with_mutex({ mut lib => lib.bring(repo, move entry) })
-            .Some(record)
+            if Answers.missing() { .None } else { .Some(record) }
         }
     } catch {
         // What looks like a failure may be the lack of an answer.
-        error => {
-            if Answers.missing() { return .None }
-            library.with_mutex({ mut lib => lib.give_up(repo, error.clone(), now) })
-            fail error
-        }
+        error => { if Answers.missing() { return .None }; fail error }
     }
 }

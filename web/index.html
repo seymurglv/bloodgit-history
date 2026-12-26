@@ -17,9 +17,9 @@
 <link rel="apple-touch-icon" href="/-/web/touch-icon.png">
 <link rel="preload" href="/-/web/fonts/hanken-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/-/web/app.css">
-<script src="/-/web/theme.js"></script>
-<script type="application/json" id="boot">{{boot}}</script>
-<script type="module" src="/-/web/app.js"></script>
+<link rel="preload" href="/-/web/page.wasm" as="fetch" type="application/wasm" crossorigin>
+<script src="/-/web/start.js"></script>
+{{boot}}
 </head>
 <body>
 <a class="skip" href="#app">Skip to content</a>
@@ -33,7 +33,7 @@
 <main id="app" class="wrap" tabindex="-1"><div class="first">{{chart}}</div></main>
 <footer class="wrap">
   <p id="source"></p>
-  <p>The server and the ink are written in <a href="https://blood-lang.org/">Blood</a>. <a href="https://github.com/seymurglv/bloodgit-history">The source code is on GitHub.</a></p>
+  <p>Written in <a href="https://blood-lang.org/">Blood</a>, the page included. <a href="https://github.com/seymurglv/bloodgit-history">The source code is on GitHub.</a></p>
 </footer>
 <noscript><p class="wrap">The chart above works without JavaScript. Search, comparing and the race need it.</p></noscript>
 </body>

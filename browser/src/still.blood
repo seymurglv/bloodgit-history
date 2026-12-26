@@ -1,0 +1,194 @@
+/// The site without a server. Most answers lie beside it as files, some the page works out by itself, and what no file
+/// holds a second program reads from GitHub, in a worker: `engine/`.
+namespace browser
+
+/// What was read here, as the browser keeps it: so many repositories, and so many hours until one is read anew.
+priv const KEPT: u64 = 60
+priv const HOURS: f64 = 6.0
+
+pub struct Reader { worker: El = NONE, ready: bool = false, asked: Vec<str> = [], pictures: Vec<(str, El)> = [] }
+
+/// The answer to an address that no file has, or `""`.
+pub fn App.worked_out(mut app: App, path: str) -> str needs { Web } fails { Stop } {
+    let (what, about) = cut(path, "?")
+    if path.starts_with("repo/") {
+        let (when, json) = cut(stored("read ${lower(path)}"), " ")
+        if json != "" && Web.now(Web.date(WORLD)) / 3.6e6 - number(when) > HOURS { app.read(path) }
+        return json
+    }
+    match what {
+        "find" => {
+            let (all, typed) = (app.need("names")?, lower(decoded(cut(about, "=").1).trim()))
+            let rows: Vec<str> = []
+            for n in own() { let j = cut(stored("read repo/$n"), " ").1; rows.push("{\"repo\":${part(j, "repo")},\"description\":${part(j, "description")},\"language\":${part(j, "language")},\"stars\":${part(j, "total")}}") }
+            for r in items(part(all, "items")) { rows.push("$r") }
+            let grades = [{
+                let best = fitness(lower(text(part(r, "repo"))), typed)
+                for name in items(part(r, "was")) { best = max(best, fitness(lower(text(name)), typed)) }
+                if typed == "" { 0.0 } else { best * 1e9 + number(part(r, "stars")) }
+            } for r in rows]
+            let best = [rows[i].clone() for i in ranked(grades) if grades[i] >= 1e9]
+            best.truncate(8)
+            "{\"items\":[${joined(best, ",")}]}"
+        },
+        "random" => { let all = items(part(app.need("picks")?, "items")); "{\"repo\":${all[any(0.0, all.len().to_f64() - 0.01).to_u64()]}}" },
+        "compare" => {
+            let (names, answers, wait): (Vec<str>, Vec<str>, bool) = (pieces(cut(about, "=").1, ","), [], false)
+            for name in names { try { answers.push(app.need("repo/$name")?) } catch { Stop.Wait => { wait = true }, Stop.Trouble { of } => fail .Trouble { of: move of } } }
+            if wait { fail .Wait }
+            let all: Vec<bloodgit.History> = []
+            for a in answers { if try { bloodgit.History.from_daily(day(part(a, "start")), [number(n).to_u64() for n in items(part(a, "daily"))])? } is .Ok(h) { all.push(h) } }
+            let known = [text(part(a, "repo")) for a in answers]
+            bloodgit.side_by_side(answers, known, all)
+        },
+        _ => "",
+    }
+}
+/// How well a name fits what was typed, as the server judges it (`src/search.blood`).
+priv fn fitness(key: str, typed: str) -> f64 {
+    let name = cut(key, "/").1
+    if name == typed || key == typed { 4.0 } else if name.starts_with(typed) { 3.0 } else if key.starts_with(typed) { 2.0 } else if contains(key, typed) { 1.0 } else { 0.0 }
+}
+/// The names of what was read here, the last one first.
+priv fn own() -> Vec<str> needs { Web } { let all = pieces(stored("own"), ","); all.retain { n => n != "" }; all }
+
+/// Has the second program find something out.
+pub fn App.read(mut app: App, path: str) needs { Web } {
+    if app.reader.asked.contains(path) { return }
+    app.reader.asked.push(path.clone())
+    if !app.reader.worker.is() { app.reader.worker = Web.worker(WORLD, "/-/web/start.js").keep(); app.reader.worker.on("message", MESSAGE); app.floor = Web.kept(WORLD) }
+    if app.reader.ready { Web.post(app.reader.worker, "${app.token}\n$path") }
+}
+/// What it says: `ready`, or how it went, what it was asked, and the answer below.
+pub fn App.heard(mut app: App, words: str) needs { Web } {
+    let (line, body) = cut(words, "\n")
+    let (how, path) = cut(line, " ")
+    if how == "ready" { app.reader.ready = true; for p in app.reader.asked { Web.post(app.reader.worker, "${app.token}\n$p") }; return }
+    if how == "wait" { app.progress(text(part(body, "message"))); return }
+    app.reader.asked.retain { p => p != path }
+    if path.starts_with("/") { for p in app.reader.pictures { if p.0 == path && how == "good" { p.1.set("src", body) } }; app.reader.pictures.retain { p => p.0 != path }; return }
+    if how == "good" {
+        let name = lower(path[5..path.len()])
+        let names: Vec<str> = [name.clone()]
+        for n in own() { if n != name { if names.len() < KEPT { names.push(n.clone()) } else { store("read repo/$n", "") } } }
+        store("own", listed_in(names))
+        store("read repo/$name", "${fix(Web.now(Web.date(WORLD)) / 3.6e6, 2)} $body")
+    } else { app.key_trouble(text(part(body, "error"))) }
+    if !app.knows(path) { app.answered(path, body, how == "good") }
+}
+/// Shows a picture of a repository: a file, or drawn here where there is none.
+pub fn App.picture(mut app: App, img: El, address: str) needs { Web } {
+    let name = swap(swap(address, ".svg?theme=light", ".light.svg"), "?theme=dark", "")
+    if !app.still || !own().contains(lower(swap(swap(name, ".light.svg", ""), ".svg", "")[1..name.len() - 4])) { img.set("src", if app.still { name } else { address.clone() }); return }
+    app.reader.pictures.push((address.clone(), img.keep()))
+    app.read(address)
+}
+
+// The visitor's own GitHub token. It stays in this browser and is sent to GitHub and nowhere else.
+
+priv const TOKEN: str = "github-token"
+pub struct Key { button: El = NONE, notice: El = NONE, host: El = NONE, bad: bool = false, quiet: Vec<str> = [] }
+
+pub fn App.key_begin(mut app: App) needs { Web } {
+    app.token = stored(TOKEN)
+    let body = document().one("body")
+    app.key.button = Web.create(document(), "button").keep()
+    app.key.button.set("type", "button")
+    app.key.button.set("class", "icon key")
+    app.key.button.set("data-do", "key")
+    app.key.button.html("<svg aria-hidden='true' width='20' height='20' viewBox='0 0 20 20' fill='none' stroke='currentColor' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'><circle cx='6.8' cy='13.2' r='3.7'/><path d='M9.5 10.5L16.5 3.5M13.2 6.8l2.6 2.6'/></svg>")
+    Web.before(document().one("#theme"), app.key.button)
+    app.key.notice = body.add("div", "notice").keep()
+    app.key.notice.set("role", "status")
+    app.key.host = body.add("dialog", "keeper").keep()
+    app.key.host.set("aria-labelledby", "key-title")
+    app.key_mark(false)
+}
+priv fn App.key_mark(mut app: App, bad: bool) needs { Web } {
+    app.key.bad = bad
+    let words = if bad { "GitHub token: needs a new one" } else if app.token != "" { "GitHub token: yours is in use" } else { "GitHub token: add yours" }
+    app.key.button.mark("bad", bad)
+    app.key.button.mark("kept", app.token != "" && !bad)
+    app.key.button.set("aria-label", words)
+    app.key.button.set("title", words)
+}
+/// Another token, or none. What GitHub refused before may work now, so a page that says so is opened anew.
+pub fn App.key_take(mut app: App, token: str) needs { Web } {
+    app.token = token.clone()
+    app.key.quiet = []
+    app.key.notice.text("")
+    app.key_mark(false)
+    if app.main.one(".problem").is() { app.route() }
+}
+/// Another tab changed it.
+pub fn App.key_changed(mut app: App) needs { Web } { let token = stored(TOKEN); if app.still && token != app.token { app.key_take(token) } }
+/// Speaks up when a token is the way out.
+priv fn App.key_trouble(mut app: App, code: str) needs { Web } {
+    if code == "bad_token" { app.key_mark(true) }
+    if app.main.one(".problem").is() || app.key.host.has("open") || app.key.quiet.contains(code) { return }
+    let (words, act) = if code == "bad_token" { ("GitHub no longer accepts your token. It has expired or was deleted.", "Renew it") } else if code == "rate_limited" && app.token == "" { ("GitHub answers only 60 questions an hour without a token, and they are used up.", "Add yours") } else { return }
+    app.key.notice.html("<p>$words</p><button type='button' class='wide red' data-do='key'>$act</button><button type='button' class='quiet' data-do='hush $code'>Not now</button>")
+}
+pub fn App.key_do(mut app: App, verb: str, what: str) needs { Web } {
+    match verb {
+        "hush" => { app.key.quiet.push(what.clone()); app.key.notice.text("") },
+        "key-new" => { app.key_empty(""); app.key.host.one("input").focus() },
+        "key-gone" => { store(TOKEN, ""); app.key_take(""); app.key_empty("") },
+        _ => {
+            app.key.notice.text("")
+            if app.token != "" && !app.key.bad { app.key_kept(); let token = app.token.clone(); app.key_check(token) } else { app.key_empty(if app.key.bad { "GitHub no longer accepts the token that was here. It has expired or was deleted." } else { "" }) }
+            Web.show_modal(app.key.host)
+        },
+    }
+}
+priv fn sheet(inside: str) -> str {
+    "<div class='stack'><div class='split close'><h2 class='lesser' id='key-title'>Your GitHub token</h2><button type='button' class='quiet' data-do='close'>Close</button></div>$inside</div>"
+}
+priv fn App.key_empty(app: App, words: str) needs { Web } {
+    app.key.host.html(sheet("<p class='mute'>This site has no server. Your browser asks GitHub, which answers 60 questions an hour, enough for about five repositories. With a token it answers 5,000, and tells about releases and activity too.</p>
+<ol class='steps'><li><p><a href='https://github.com/settings/tokens/new?description=bloodgit-history' target='_blank' rel='noopener noreferrer'>Create a token on GitHub</a>. Tick none of the boxes: this site reads only what is public. When its time is up, you will be told here.</p></li>
+<li><form novalidate data-key><label for='key-field'>Paste it here</label><div class='ask'><div class='field'><input id='key-field' type='password' placeholder='ghp_…' autocomplete='off' autocapitalize='off' spellcheck='false' enterkeyhint='done'></div><button class='wide red'>Save</button></div><p class='oops' role='alert'>$words</p></form></li></ol>
+<p class='small mute'>It is kept in this browser and sent only to api.github.com. You can remove it here at any time.</p>"))
+}
+priv fn App.key_kept(app: App) needs { Web } {
+    app.key.host.html(sheet("<p>It is in use, and ends in <code>${esc(app.token[std.num.max(4, app.token.len()) - 4..app.token.len()])}</code>. You don’t need to enter it again.</p>
+<p class='mute' data-left role='status'>Asking GitHub how much of this hour is left</p>
+<p class='small mute'>It is kept in this browser and sent only to api.github.com. To end it everywhere, <a href='https://github.com/settings/tokens' target='_blank' rel='noopener noreferrer'>delete it on GitHub</a>.</p>
+<div class='acts'><button type='button' class='wide' data-do='key-new'>Replace it</button><button type='button' class='wide' data-do='key-gone'>Remove it from this browser</button></div>"))
+}
+/// Asks GitHub about a token. This question is free: it doesn't count against the limit.
+priv fn App.key_check(mut app: App, token: str) needs { Web } {
+    let promise = Web.fetch(WORLD, "https://api.github.com/rate_limit", "{\"headers\":{\"Authorization\":\"Bearer $token\"},\"credentials\":\"omit\",\"referrerPolicy\":\"no-referrer\"}")
+    let (done, lost) = (app.act(.Checked { token: token.clone() }), app.act(.Left { token: token.clone(), status: 0, scopes: "" }))
+    Web.then(promise, done, lost)
+}
+pub fn App.key_checked(mut app: App, token: str, e: El) needs { Web } {
+    let (status, scopes) = (Web.status(e), said(Web.header(Web.headers(e), "x-oauth-scopes")).trim().clone())
+    let (done, lost) = (app.act(.Left { token: token.clone(), status, scopes }), app.act(.Left { token: token.clone(), status: 0, scopes: "" }))
+    Web.then(Web.read_text(e), done, lost)
+}
+pub fn App.key_left(mut app: App, token: str, status: u32, scopes: str, body: str) needs { Web } {
+    let (form, refused, silent) = (app.key.host.one("form"), status == 401, status != 200)
+    form.one("button.red").flag("aria-disabled", false)
+    if form.is() { // it is new
+        if silent { app.key_complain(if refused { "GitHub does not accept this token. Copy it once more, or create another." } else { "GitHub did not answer. Check your connection and try again." }); return }
+        store(TOKEN, token)
+        app.key_take(token)
+        app.key_kept()
+    } else if refused { app.key_mark(true); app.key_empty("GitHub no longer accepts the token that was here. It has expired or was deleted."); return }
+    let (left, core) = (app.key.host.one("[data-left]"), part(part(body, "resources"), "core"))
+    if silent { left.text("GitHub did not say how much of this hour is left."); return }
+    left.text("GitHub will answer ${num(number(part(core, "remaining")))} more questions until ${said(Web.time_text(Web.new_date(WORLD, number(part(core, "reset")) * 1000.0), "[]", "{\"hour\":\"numeric\",\"minute\":\"2-digit\"}"))}, of ${num(number(part(core, "limit")))} an hour.")
+    if scopes != "" { Web.insert(left, "afterend", "<p class='failure'>This token may do more than read what is public (${esc(scopes)}). It works, but one without any boxes ticked is safer here.</p>") }
+}
+priv fn App.key_complain(app: App, words: str) needs { Web } { let input = app.key.host.one("input"); app.key.host.one(".oops").text(words); input.set("aria-invalid", "true"); input.focus() }
+pub fn App.key_enter(mut app: App) needs { Web } {
+    let (token, button) = (app.key.host.one("input").value().trim().clone(), app.key.host.one("button.red"))
+    if button.has("aria-disabled") { return }
+    // The shape of GitHub's tokens, old and new.
+    let good = token.len() >= 24 && token.starts_with("gh") && token.byte(3) == '_' || token.len() >= 31 && token.starts_with("github_pat_") || token.len() == 40
+    for c in std.bytes.of_str(token) { if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '.' || c == '-') { good = false } }
+    if !good { app.key_complain(if token != "" { "This does not look like a GitHub token. It starts with ghp_ or github_pat_." } else { "Paste the token first." }); return }
+    button.set("aria-disabled", "true")
+    app.key_check(token)
+}

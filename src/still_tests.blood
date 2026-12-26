@@ -1,0 +1,7 @@
+namespace bloodgit
+
+test "every answer has a file of its own, in signs that every host takes" {
+    assert still_name("repo/Oven-sh/Bun") == "api/repo/oven-sh/bun.json"
+    assert still_name("top?by=gained&days=7&language=C%2B%2B") == "api/top/by-gained/days-7/language-c_2b_2b.json"
+    assert still_name("top?by=stars") != still_name("top?by=stars&language=C")
+}

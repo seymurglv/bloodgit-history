@@ -1,0 +1,199 @@
+/// What everything wet on the page shares: a little of the graphics card.
+namespace browser
+
+// Numbers of WebGL.
+pub const COLOR: u32 = 0x4000
+pub const TRIANGLES: u32 = 4
+pub const STRIP: u32 = 5
+pub const FLOAT: u32 = 0x1406
+pub const HALF: u32 = 0x140b
+pub const RGBA: u32 = 0x1908
+pub const RGBA16F: u32 = 0x881a
+pub const PICTURE: u32 = 0x0de1
+pub const NUMBERS: u32 = 0x8892
+pub const TARGET: u32 = 0x8d40
+pub const BLEND: u32 = 0x0be2
+
+/// The corners of one triangle that covers everything.
+pub const WHOLE: str = "#version 300 es
+out vec2 at; void main() { at = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2); gl_Position = vec4(at * 2. - 1., 0, 1); }"
+
+/// Two shaders that work together, and the places of their numbers.
+pub struct Program { gl: El = NONE, made: El = NONE, places: Vec<(str, El)> = [] }
+pub fn Program.new(gl: El, vertex: str, fragment: str) -> Program needs { Web } {
+    let made = Web.create_program(gl).keep()
+    for (kind, source) in [(0x8b31u32, vertex.clone()), (0x8b30u32, fragment.clone())] {
+        let shader = Web.create_shader(gl, kind)
+        Web.shader_source(gl, shader, source)
+        Web.compile_shader(gl, shader)
+        Web.attach_shader(gl, made, shader)
+    }
+    Web.link_program(gl, made)
+    Program { gl, made }
+}
+pub fn Program.works(p: Program) -> bool needs { Web } { p.made.is() && Web.program_answers(p.gl, p.made, 0x8b82) }
+priv fn Program.at(mut p: Program, name: str) -> El needs { Web } {
+    for one in p.places { if one.0 == name { return one.1 } }
+    let at = Web.uniform(p.gl, p.made, name).keep()
+    p.places.push((name.clone(), at))
+    at
+}
+pub fn Program.whole(mut p: Program, name: str, x: i32) needs { Web } { let at = p.at(name); Web.uniform1i(p.gl, at, x) }
+pub fn Program.one(mut p: Program, name: str, x: f64) needs { Web } { let at = p.at(name); Web.uniform1(p.gl, at, x) }
+pub fn Program.two(mut p: Program, name: str, x: f64, y: f64) needs { Web } { let at = p.at(name); Web.uniform2(p.gl, at, x, y) }
+pub fn Program.three(mut p: Program, name: str, c: [f64; 3]) needs { Web } { let at = p.at(name); Web.uniform3(p.gl, at, c[0], c[1], c[2]) }
+pub fn Program.four(mut p: Program, name: str, c: [f64; 4]) needs { Web } { let at = p.at(name); Web.uniform4(p.gl, at, c[0], c[1], c[2], c[3]) }
+
+/// A canvas in `host` for the graphics card, or `NONE` where there is none. With `fine` it must be able to add up fine shades.
+pub fn canvas_in(host: El, class: str, first: bool, fine: bool, smooth: bool = false) -> (El, El) needs { Web } {
+    let canvas = Web.create(document(), "canvas")
+    canvas.set("class", class)
+    canvas.set("aria-hidden", "true")
+    let gl = Web.context(canvas, "webgl2", "{\"alpha\":true,\"premultipliedAlpha\":true,\"antialias\":$smooth}")
+    if !gl.is() || fine && !Web.extension(gl, "EXT_color_buffer_float").is() && !Web.extension(gl, "EXT_color_buffer_half_float").is() { return (NONE, NONE) }
+    if first { Web.prepend(host, canvas) } else { Web.append(host, canvas) }
+    (canvas.keep(), gl.keep())
+}
+/// Lets the graphics card forget what it had for a canvas.
+pub fn give_back(canvas: El, gl: El) needs { Web } { if gl.is() { Web.lose(Web.extension(gl, "WEBGL_lose_context")); Web.remove(canvas) } }
+/// Gives the canvas a size and a place in the page. Answers how many points it has for a pixel.
+pub fn spread_out(canvas: El, x: f64, y: f64, w: f64, h: f64, most: f64) -> f64 needs { Web } {
+    let ratio = min(most, max(1.0, Web.pixel_ratio(WORLD)))
+    Web.set_width(canvas, std.f64.round(w * ratio))
+    Web.set_height(canvas, std.f64.round(h * ratio))
+    for (name, value) in [("left", x), ("top", y), ("width", w), ("height", h)] { canvas.css(name, px(value)) }
+    ratio
+}
+/// Rows of numbers, one row for each copy of what is drawn: how many numbers every place in the shader gets.
+pub fn rows_in(gl: El, buffer: El, first: u32, sizes: [u32]) needs { Web } {
+    Web.bind_buffer(gl, NUMBERS, buffer)
+    let row: u32 = 0
+    for s in sizes { row += s * 4 }
+    let from: u32 = 0
+    for i in 0..sizes.len() {
+        let at = first + i.to_u32()
+        Web.enable_attribute(gl, at)
+        Web.attribute_pointer(gl, at, sizes[i], FLOAT, false, row, from)
+        Web.attribute_divisor(gl, at, 1)
+        from += sizes[i] * 4
+    }
+}
+/// A picture of fine shades one can draw into.
+pub fn fine_picture(gl: El, texture: El, target: El, w: f64, h: f64) needs { Web } {
+    Web.bind_texture(gl, PICTURE, texture)
+    Web.empty_texture(gl, PICTURE, 0, RGBA16F, w, h, 0, RGBA, HALF, NONE)
+    softly(gl)
+    Web.bind_framebuffer(gl, TARGET, target)
+    Web.framebuffer_texture(gl, TARGET, 0x8ce0, PICTURE, texture, 0)
+}
+/// Between its points the bound picture is smooth, and it ends at its edges.
+pub fn softly(gl: El) needs { Web } { for (what, how) in [(0x2801u32, 0x2601u32), (0x2800, 0x2601), (0x2802, 0x812f), (0x2803, 0x812f)] { Web.texture_parameter(gl, PICTURE, what, how) } }
+pub fn dark() -> bool needs { Web } { root().attr("data-theme") != "light" }
+
+// The vessels under the blocks. `liquid` lets them grow from a heart to every place; here they are drawn, and every beat
+// of the heart goes down their ways.
+
+priv const PIECES: str = "#version 300 es
+layout(location=0) in vec4 a; layout(location=1) in vec4 b; uniform vec2 box; uniform vec4 fronts, force; uniform float grown;
+out vec2 p; flat out vec4 A, B;
+float beat(float way) { vec4 behind = fronts - way; vec4 lit = mix(exp(behind / 14.), exp(-behind / 110.), step(0., behind)) * force; return max(max(lit.x, lit.y), max(lit.z, lit.w)); }
+void main() {
+  A = a; B = b;
+  A.z *= 1. + .45 * beat(a.w); B.z *= 1. + .45 * beat(b.w);
+  A.w = beat(a.w); B.w = beat(b.w);
+  float far = max(A.z, B.z) + 1.5;
+  vec2 way = normalize(b.xy - a.xy + 1e-4), side = vec2(-way.y, way.x);
+  p = mix(a.xy - way * far, b.xy + way * far, float(gl_VertexID >> 1)) + side * far * (float(gl_VertexID & 1) * 2. - 1.);
+  gl_Position = a.w > grown ? vec4(2, 2, 0, 1) : vec4(p.x / box.x * 2. - 1., 1. - p.y / box.y * 2., 0, 1);
+}"
+priv const VESSEL: str = "#version 300 es
+precision highp float; in vec2 p; flat in vec4 A, B; uniform vec3 calm, lit; uniform float ratio; out vec4 o;
+void main() {
+  vec2 way = B.xy - A.xy, off = p - A.xy; float s = clamp(dot(off, way) / max(dot(way, way), 1e-3), 0., 1.);
+  float r = mix(A.z, B.z, s), away = length(off - way * s), one = .5 / ratio;
+  // One thinner than a point of the screen is fainter instead.
+  float body = (1. - smoothstep(max(r, one) - one, max(r, one) + one, away)) * min(1., r / one);
+  float beat = mix(A.w, B.w, s), round = 1. - .3 * smoothstep(.2, 1., away / max(r, .7)) * step(1.2, r);
+  float a = body * mix(.5 + .5 * smoothstep(.4, 2.6, r), 1., beat);
+  o = vec4(mix(calm, lit, beat) * round * a, a);
+}"
+priv const FAR: f64 = 1500.0 // pixels until a beat is spent
+
+pub struct Veins {
+    canvas: El = NONE, gl: El = NONE, draws: Program = Program {}, buffer: El = NONE, many: El = NONE,
+    w: f64 = 0.0, h: f64 = 0.0, ratio: f64 = 1.0, most: f64 = 1.5, count: u32 = 0, fronts: Vec<(f64, f64)> = [], grown: f64 = 0.0, full: f64 = 3000.0, stale: bool = false, moved: bool = false, shown: f64 = -1.0,
+}
+/// Behind the content of `host`. Without a graphics card nothing is there, and nothing happens.
+pub fn Veins.behind(host: El) -> Veins needs { Web } {
+    let (canvas, gl) = canvas_in(host, "veins", true, false)
+    if !gl.is() { return Veins {} }
+    let (draws, buffer, many) = (Program.new(gl, PIECES, VESSEL), Web.create_buffer(gl).keep(), Web.create_array(gl).keep())
+    Web.bind_array(gl, many)
+    rows_in(gl, buffer, 0, [4, 4])
+    Veins { canvas, gl, draws, buffer, many }
+}
+pub fn Veins.on(v: Veins) -> bool { v.gl.is() }
+
+/// Lets them grow over a room at (`x`, `y`) of the host. `ends` are places served first: x, y and need. `many` is how many
+/// more there are, and `seed` makes the net its own.
+pub fn Veins.grow(mut v: Veins, x: f64, y: f64, w: f64, h: f64, heart: (f64, f64), ends: [f64], many: f64, seed: f64) needs { Web } {
+    v.fit(x, y, w, h)
+    let places = [(ends[i] - if i % 3 == 0 { x } else if i % 3 == 1 { y } else { 0.0 }).to_f32() for i in 0..ends.len()]
+    let set = [n.to_f32() for n in [w, h, heart.0 - x, heart.1 - y, many, seed, 0.42, 0.0]]
+    let (nodes, out): (Vec<f32>, Vec<f32>) = (Vec.filled((2 * (many.to_u64() + ends.len() / 3) + 2) * 8, 0.0), Vec.filled(6000 * 8, 0.0))
+    v.keep_drawn(liquid.run_veins(places, mut nodes, mut out, mut set), out)
+}
+/// The life of a repository as one vessel: `months` are the stars of each, `first` is which month of a year the first one
+/// is. Answers where the twigs end: three numbers each, of which the last two are x and y.
+pub fn Veins.family(mut v: Veins, w: f64, h: f64, months: [f64], first: f64) -> Vec<f32> needs { Web } {
+    v.fit(0.0, 0.0, w, h)
+    let rows: Vec<f32> = []
+    for m in months { rows.push(m.to_f32()); rows.push(0.0); rows.push(0.0) }
+    let set = [n.to_f32() for n in [w, h, first, if w < 500.0 { 900.0 } else { 2600.0 }, 0.5, 0.0, 0.0, 0.0]]
+    let (nodes, out): (Vec<f32>, Vec<f32>) = (Vec.filled((months.len() * 22 + 80) * 8, 0.0), Vec.filled(6000 * 8, 0.0))
+    v.keep_drawn(liquid.run_family(mut rows, mut nodes, mut out, mut set), out)
+    rows
+}
+priv fn Veins.fit(mut v: Veins, x: f64, y: f64, w: f64, h: f64) needs { Web } { if w == v.w && h == v.h { return }; v.w = w; v.h = h; v.ratio = spread_out(v.canvas, x, y, w, h, v.most) }
+priv fn Veins.keep_drawn(mut v: Veins, count: u32, out: [f32]) needs { Web } {
+    v.count = count
+    Web.bind_buffer(v.gl, NUMBERS, v.buffer)
+    Web.buffer_data(v.gl, NUMBERS, out[0..count.to_u64() * 8], 0x88e4)
+    v.stale = true
+}
+/// Nothing is left of them.
+pub fn Veins.wither(mut v: Veins) { if v.count > 0 { v.stale = true }; v.count = 0 }
+/// The heart beats once.
+pub fn Veins.beat(mut v: Veins, force: f64 = 1.0) { if v.fronts.len() < 4 { v.fronts.push((0.0, force)) } }
+
+/// Goes on by `dt` seconds. Answers whether anything still moves.
+pub fn Veins.step(mut v: Veins, dt: f64) -> bool {
+    v.fronts = [(f.0 + 620.0 * dt, f.1) for f in v.fronts if f.0 + 620.0 * dt < FAR]
+    v.grown = min(v.full, v.grown + dt * 1100.0)
+    v.fronts.len() > 0 || v.grown < v.full
+}
+/// `calm` and `lit` are the colors of a vessel at rest, and where a beat passes.
+pub fn Veins.draw(mut v: Veins, calm: [f64; 3], lit: [f64; 3]) needs { Web } {
+    if !v.on() || !(v.stale || v.fronts.len() > 0 || v.moved || v.grown != v.shown) { return }
+    let gl = v.gl
+    v.shown = v.grown
+    v.stale = false
+    v.moved = v.fronts.len() > 0 // one more picture, without the last beat
+    Web.viewport(gl, 0.0, 0.0, std.f64.round(v.w * v.ratio), std.f64.round(v.h * v.ratio))
+    Web.clear_color(gl, 0.0, 0.0, 0.0, 0.0)
+    Web.clear(gl, COLOR)
+    Web.enable(gl, BLEND)
+    Web.blend_equation(gl, 0x8008) // where pieces lie over each other they are one vessel
+    Web.use_program(gl, v.draws.made)
+    let (ways, force): ([f64; 4], [f64; 4]) = ([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
+    for i in 0..v.fronts.len() { ways[i] = v.fronts[i].0; force[i] = v.fronts[i].1 * (1.0 - v.fronts[i].0 / FAR) }
+    v.draws.two("box", v.w, v.h)
+    v.draws.four("fronts", ways)
+    v.draws.four("force", force)
+    v.draws.one("grown", v.grown)
+    v.draws.one("ratio", v.ratio)
+    v.draws.three("calm", calm)
+    v.draws.three("lit", lit)
+    Web.bind_array(gl, v.many)
+    Web.draw_instances(gl, STRIP, 0, 4, v.count)
+}

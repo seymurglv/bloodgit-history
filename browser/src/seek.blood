@@ -1,0 +1,183 @@
+/// The fields one names repositories in, with what fits below them: on the front page, above a chart, and in the search that
+/// opens from anywhere.
+namespace browser
+
+pub const MOST: u64 = 5
+/// Sets to start from.
+pub fn sets() -> Vec<(str, Vec<str>)> {
+    [("Frontend", ["react/react", "vuejs/vue", "angular/angular", "sveltejs/svelte", "solidjs/solid"]),
+        ("Runtimes", ["nodejs/node", "denoland/deno", "oven-sh/bun"]),
+        ("Local AI", ["ollama/ollama", "huggingface/transformers", "open-webui/open-webui", "comfy-org/comfyui", "ggml-org/llama.cpp"]),
+        ("Languages", ["golang/go", "rust-lang/rust", "ziglang/zig", "gleam-lang/gleam"]),
+        ("Editors", ["microsoft/vscode", "neovim/neovim", "zed-industries/zed", "helix-editor/helix"]),
+        ("Databases", ["redis/redis", "clickhouse/clickhouse", "duckdb/duckdb", "tursodatabase/turso", "postgres/postgres"]),
+        ("Apps", ["flutter/flutter", "electron/electron", "tauri-apps/tauri", "react/react-native"])]
+}
+pub fn sets_html() -> str { each(sets(), { i, s => "<button type='button' data-do='set $i'>${s.0}</button>" }) }
+
+/// Something that fits what is in the field: a repository, or for the search a page of the site at `to`.
+priv struct Fit { repo: str = "", to: str = "", name: str, about: str, note: str = "" }
+priv fn Fit.of(r: Row) -> Fit { let (owner, name) = halves(r.repo); Fit { repo: r.repo.clone(), name, about: if r.description != "" { r.description.clone() } else { owner }, note: if r.stars >= 0.0 { num(r.stars) } else { "" } } }
+
+/// Which field it is: one of a form, the one above a chart, or that of the search.
+@derive(Copy, Eq) pub enum Where { Form, Chart, Search }
+pub struct Seek { at: Where = .Form, input: El = NONE, list: El = NONE, fits: Vec<Fit> = [], active: i64 = -1, picked: Vec<str> = [] }
+
+pub fn field(name: str, hint: str, label: str, list: str, class: str = "") -> str {
+    "<input name='$name' type='text' class='$class' placeholder='$hint' aria-label='$label' autocomplete='off' autocapitalize='off' spellcheck='false' enterkeyhint='go' role='combobox' aria-autocomplete='list' aria-expanded='${list != "found"}' aria-controls='$list'>"
+}
+pub fn ask_form(button: str, extra: str, hint: str, value: str) -> str {
+    "<form class='ask' novalidate><div class='field'>${swap(field("repo", hint, "GitHub repository, owner/name", "found"), "<input", "<input value='${esc(value)}'")}<ul class='found' id='found' role='listbox' aria-label='Repositories' hidden></ul></div><button class='wide red'>$button</button>$extra<p class='oops' role='alert'></p></form>"
+}
+
+/// A field got the focus: from now on what is typed goes there.
+pub fn App.seek_in(mut app: App, input: El) needs { Web } {
+    if app.seek.input.same(input) { return }
+    let picked = std.mem.take(mut app.seek.picked)
+    let at = if input.up(".finder").is() { Where.Search } else if input.up(".lineup").is() { Where.Chart } else { Where.Form }
+    app.seek = Seek { at, input: input.keep(), list: document().one("#${input.attr("aria-controls")}").keep(), picked: move picked }
+}
+pub fn App.seek_oops(app: App) -> El needs { Web } { app.seek.input.up("form, .add-field").one(".oops") }
+
+/// Looks for what fits the text in the field.
+pub fn App.look(mut app: App) needs { Web } fails { Stop } {
+    let (at, typed) = (app.seek.at, app.seek.input.value().trim().clone())
+    let found: Vec<Row> = []
+    let week = typed == "" && at == .Search
+    if typed != "" { found = rows_of(part(app.maybe("find?q=${encoded(typed)}")?, "items")) }
+    else if week { found = rows_of(part(app.maybe("top?by=gained&days=7")?, "items")) }
+    else if at == .Chart { found = app.akin()? }
+    let (names, fits): (Vec<str>, Vec<Fit>) = (if at == .Chart { app.names() } else { [] }, [])
+    let room: u64 = if week { 4 } else if at == .Chart { 6 } else { 7 }
+    for r in found {
+        if fits.len() == room || names.any({ n => like(n, r.repo) }) { continue }
+        let fit = Fit.of(r)
+        if at == .Form { fit.name = r.repo.clone(); fit.about = r.description.clone() }
+        if week { fit.note = "+${short(r.value)} this week" }
+        fits.push(move fit)
+    }
+    if at != .Form && repo_in(typed) is .Some(repo) && !fits.any({ f => like(f.repo, repo) }) && !names.any({ n => like(n, repo) }) {
+        if at == .Chart { fits.truncate(5) }
+        let (owner, name) = halves(repo)
+        fits.push(Fit { repo, name, about: if at == .Chart { "read it from GitHub" } else { "$owner, read it from GitHub" } })
+    }
+    if at == .Search { for page in [("/top", "Top repositories", "and any month before today"), ("/random", "A random repository", "one nobody asked for"), ("/compare", "Compare", "up to five on one chart"), ("/race", "Race", "watch them pass each other")] {
+        if contains(lower(page.1), lower(typed)) { fits.push(Fit { to: page.0.clone(), name: page.1.clone(), about: page.2.clone() }) }
+    } }
+    app.seek.fits = move fits
+    app.seek.active = if at == .Search || at == .Chart && typed != "" { 0 } else { -1 }
+    app.seek_fill()
+}
+pub fn contains(text: str, bit: str) -> bool { pieces(text, bit).len() > 1 }
+
+/// For an empty field above a chart: those from the same set as the ones on it, then the biggest in the same language.
+pub fn App.akin(mut app: App) -> Vec<Row> needs { Web } fails { Stop } {
+    let all = rows_of(part(app.maybe("top?by=stars")?, "items"))
+    let (names, tongues, out): (Vec<str>, Vec<str>, Vec<Row>) = (app.names(), app.tongues(), [])
+    for set in sets() { if set.1.any({ s => names.any({ n => like(n, s) }) }) { for repo in set.1 {
+        let known = rows_of(part(app.maybe("find?q=$repo")?, "items"))
+        if known.find_index({ r => like(r.repo, repo) }) is .Some(i) { out.push(known[i].clone()) } else { out.push(Row { repo: repo.clone() }) }
+    } } }
+    for same in [true, false] { for r in all { if tongues.contains(r.language) == same && !out.any({ o => like(o.repo, r.repo) }) { out.push(r.clone()) } } }
+    move out
+}
+
+pub fn App.seek_fill(mut app: App) needs { Web } {
+    let s: view Seek = app.seek
+    let id = s.input.attr("aria-controls")
+    s.list.html(if s.fits.is_empty() && s.at == .Search { "<li class='none'>Nothing here goes by that name. Type it as owner/name to read it from GitHub.</li>" } else {
+        each(s.fits, { i, f => "<li role='option' id='$id-$i' data-do='fit $i'><span class='what'><b>${esc(f.name)}</b> ${esc(f.about)}</span>${when(f.to == "", "<span>${f.note}</span>")}${when(s.at == .Search && f.to == "", swap(put(f.repo, "${if s.picked.contains(f.repo) { "Leave out" } else { "Pick" }} ${f.repo}", "pick", s.picked.contains(f.repo)), "class='put'", "class='pick put' tabindex='-1'"))}</li>" })
+    })
+    if s.at == .Form { s.list.flag("hidden", s.fits.is_empty()); s.input.set("aria-expanded", "${!s.fits.is_empty()}") }
+    if s.at == .Chart { s.list.up(".found").one(".sets").flag("hidden", s.input.value().trim() != "") }
+    app.seek_mark(app.seek.active)
+}
+pub fn App.seek_mark(mut app: App, i: i64) needs { Web } {
+    app.seek.active = i
+    let rows = app.seek.list.children()
+    for k in 0..rows.len() { rows[k].set("aria-selected", "${k.to_i64() == i}") }
+    if i >= 0 && i.to_u64() < rows.len() { app.seek.input.set("aria-activedescendant", rows[i.to_u64()].attr("id")); Web.scroll_into_view(rows[i.to_u64()], "{\"block\":\"nearest\"}") } else { app.seek.input.flag("aria-activedescendant", false) }
+}
+/// Closes the list under a field of a form.
+pub fn App.seek_close(mut app: App) needs { Web } { if app.seek.at == .Form && app.seek.input.is() { app.jobs.retain { j => j.task != .Look }; app.seek.fits = []; app.seek.active = -1; app.seek.list.flag("hidden", true); app.seek.input.set("aria-expanded", "false") } }
+
+/// A key in a field. Says whether it did something there.
+pub fn App.seek_key(mut app: App, key: str, shift: bool) -> bool needs { Web } {
+    let (at, n, empty) = (app.seek.at, app.seek.fits.len().to_i64(), app.seek.input.value() == "")
+    if key == "ArrowDown" || key == "ArrowUp" {
+        if n == 0 { if at == .Form && key == "ArrowDown" { app.begin(Job { task: .Look }) }; return at == .Form }
+        app.seek_mark(if key == "ArrowDown" { (app.seek.active + 1) % n } else if app.seek.active <= 0 { n - 1 } else { app.seek.active - 1 })
+        return true
+    }
+    if key == "Escape" { if at == .Chart { app.line_close(true) } else if at == .Form && n > 0 { app.seek_close() } else { return false }; return true }
+    if key == "Backspace" && at == .Search && empty && app.seek.picked.len() > 0 { let last = app.seek.picked[app.seek.picked.len() - 1].clone(); app.pick(last); return true }
+    if key != "Enter" { return false }
+    let i = app.seek.active
+    if at == .Search {
+        if shift { if i >= 0 && i < n && app.seek.fits[i.to_u64()].repo != "" { app.pick(app.seek.fits[i.to_u64()].repo.clone()); Web.select(app.seek.input) }; return true }
+        if app.seek.picked.len() > 1 && empty { app.leave_for("compare"); return true }
+    }
+    if i >= 0 && i < n { app.take_fit(i.to_u64()) } else if at != .Search { app.enter() }
+    true
+}
+/// Takes one of the list.
+pub fn App.take_fit(mut app: App, i: u64) needs { Web } {
+    let (repo, to) = (app.seek.fits[i].repo.clone(), app.seek.fits[i].to.clone())
+    match app.seek.at {
+        .Form => { Web.set_value(app.seek.input, repo); app.enter() },
+        .Chart => app.add([repo]),
+        .Search => { Web.close(app.finder); app.go(if to != "" { to } else { "/$repo" }) },
+    }
+}
+/// Reads what stands in the field.
+pub fn App.enter(mut app: App) needs { Web } {
+    app.seek_close()
+    let button = app.seek.input.up("form").one("button")
+    if button.is() && button.attr("aria-disabled") != "" { return }
+    app.seek_oops().text("")
+    app.seek.input.flag("aria-invalid", false)
+    app.begin(Job { task: .Enter, text: app.seek.input.value(), oops: app.seek_oops().keep(), busy: button.keep() })
+}
+/// The repositories in a text such as "react vs vue" or a pasted list. A bare word is looked up among the known ones.
+pub fn App.names_in(mut app: App, typed: str) -> Vec<str> needs { Web } fails { Stop } {
+    let names: Vec<str> = []
+    for word in pieces(swap(swap(swap(typed, ",", " "), ";", " "), "\n", " "), " ") {
+        if word == "" || ["vs", "vs.", "versus", "and"].any({ w => like(w, word) }) || names.len() == MOST { continue }
+        let name = if repo_in(word) is .Some(repo) { repo } else { let found = rows_of(part(app.maybe("find?q=${encoded(word)}")?, "items")); if found.is_empty() { return [] } else { found[0].repo.clone() } }
+        if !names.any({ n => like(n, name) }) { names.push(move name) }
+    }
+    names
+}
+
+// The search from anywhere. It opens a repository, or picks several to compare or race.
+
+pub fn App.finder_new(mut app: App) needs { Web } {
+    app.finder = Web.body(document()).add("dialog", "finder").keep()
+    app.finder.set("aria-label", "Search")
+    app.finder.html("${field("find", "Repository, owner/name or a GitHub link", "Find a repository", "finder-list", "find")}<div class='basket' hidden></div><ul id='finder-list' role='listbox' aria-label='Results'></ul><p class='keys'><span><kbd>Enter</kbd> open</span><span><kbd>Shift Enter</kbd> pick several to compare or race</span></p>")
+}
+pub fn App.finder_open(mut app: App) needs { Web } {
+    if document().one("dialog[open]").is() { if app.finder.has("open") { Web.close(app.finder) }; return }
+    app.seek.picked = []
+    Web.show_modal(app.finder)
+    let input = app.finder.one("input")
+    Web.set_value(input, "")
+    app.seek_in(input)
+    input.focus()
+    app.basket()
+    app.begin(Job { task: .Look })
+}
+/// Puts a repository among the picked ones, or takes it away.
+pub fn App.pick(mut app: App, repo: str) needs { Web } {
+    if app.seek.picked.contains(repo) { app.seek.picked.retain { p => p != repo } } else if app.seek.picked.len() < MOST { app.seek.picked.push(repo.clone()) }
+    app.basket()
+    app.seek_fill()
+    app.seek.input.focus()
+}
+pub fn App.basket(app: App) needs { Web } {
+    let (basket, picked) = (app.finder.one(".basket"), app.seek.picked.clone())
+    basket.flag("hidden", picked.is_empty())
+    basket.html("${each(picked, { _, p => "<button type='button' data-do='pick ${esc(p)}' aria-label='Leave out ${esc(p)}'>${esc(short_name(p))} <span aria-hidden='true'>×</span></button>" })}${if picked.len() < 2 { "<span>and one more</span>" } else { "<button type='button' class='red' data-do='leave compare'>Compare</button><button type='button' class='red' data-do='leave race'>Race</button>" }}")
+    if picked.len() == 2 && !still() { for b in basket.all(".red") { let _ = Web.animate(b, "[{\"scale\":0.8,\"opacity\":0},{}]", "{\"duration\":260,\"easing\":\"cubic-bezier(.16, 1, .3, 1)\"}") } }
+}
+pub fn App.leave_for(mut app: App, page: str) needs { Web } { Web.close(app.finder); app.go("/$page?repos=${joined(app.seek.picked, ",")}") }

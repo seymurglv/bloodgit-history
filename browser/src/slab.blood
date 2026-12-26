@@ -1,0 +1,97 @@
+/// One block with thick blood on it, for a page that shows a single picture. The blood runs over its upper edge as it does
+/// on the blocks, and the page adds its own to it: strands, beads or bars. All of it is one liquid, and melts together.
+namespace browser
+
+/// The hand holds something: one of the page's own things, or the blood on the edge.
+@derive(Copy) pub struct Grip { own: Option<u64> = .None, hold: Option<Hold> = .None, x: f64, y: f64, id: i32, on: bool = false }
+
+/// `busy` says where nothing may hang: from, to and how far below the edge. `own` are the numbers of the page's things.
+pub struct Slab {
+    on: bool = false, awake: bool = false, seen: bool = true, host: El = NONE, drip: Drip = Drip {}, colors: Ink = Ink {}, heat: f64 = 0.6, hand: Hand = Hand {}, grip: Option<Grip> = .None, busy: Vec<(f64, f64, f64)> = [],
+    own: Vec<f32> = [], out: Vec<f32> = [], w: f64 = 0.0, h: f64 = 0.0, rest: f64 = 40.0, owed: f64 = 2.5, hangs: f64 = 0.6, slow: f64 = 0.0, tired: bool = false,
+}
+pub fn App.slab_begin(mut app: App, host: El, heat: f64, busy: [(f64, f64, f64)]) needs { Web } {
+    host.mark("slab", true)
+    let s = Slab { on: true, host: host.keep(), colors: Ink.of(host), heat, busy: [b for b in busy] }
+    if !still() { s.drip = Drip.over(host, 1); Web.observe(app.sizes, host); Web.observe(app.sights, host) }
+    s.fit()
+    s.drip.pour(0, heat, 0.2, 0.8, 0.1)
+    s.awake = s.drip.on()
+    app.on.slab = move s
+}
+pub fn Slab.fit(mut s: Slab) needs { Web } {
+    if !s.on { return }
+    let (w, h) = (Web.client_width(s.host), Web.client_height(s.host))
+    if w == 0.0 || w == s.w && h == s.h { return }
+    if s.drip.on() && s.w > 0.0 && s.w != w { s.drip.loosen(0, true); s.hangs = 0.3 }
+    s.w = w
+    s.h = h
+    if !s.drip.on() { return }
+    s.drip.size(w, h)
+    s.drip.place(0, Box { x: 0.0, y: 0.0, w, h })
+    s.wake()
+}
+pub fn Slab.wake(mut s: Slab) { s.rest = max(s.rest, 6.0); s.awake = s.seen && s.drip.on() }
+pub fn Slab.stir(mut s: Slab) { s.rest = 40.0; s.wake() }
+pub fn Slab.repaint(mut s: Slab) needs { Web } { if s.on { s.colors = Ink.of(s.host); s.wake() } }
+pub fn Slab.end(s: Slab) needs { Web } { give_back(s.drip.canvas, s.drip.gl) }
+
+/// Moves the page's things in steps short enough for springs, and answers whether they still move.
+priv fn Slab.run(mut s: Slab, dt: f64, strands: bool) -> bool {
+    let (left, lively, h) = (dt, 0.0f64, s.hand)
+    while left > 0.0005 {
+        let set = [n.to_f32() for n in [min(left, 1.0 / 90.0), h.x, h.y, h.u, h.v, if h.on { 1.0 } else { 0.0 }, s.h, 0.0]]
+        if s.grip is .Some(g) && g.on && g.own is .Some(own) { set[1] = g.x.to_f32(); set[2] = g.y.to_f32(); set[5] = 1.0; set[7] = (own + 1).to_f32() }
+        let _ = if strands { liquid.run_curtain(mut s.own, mut s.out, mut set) } else { liquid.run_beads(mut s.own, mut s.out, mut set) }
+        lively = set[7].to_f64()
+        left -= 1.0 / 90.0
+    }
+    lively > 1.2
+}
+pub fn App.slab_tick(mut app: App, dt: f64, gap: f64) needs { Web } {
+    app.on.slab.rest -= min(gap, 0.5)
+    app.on.slab.slow = if gap > 0.034 { app.on.slab.slow + 1.0 } else { max(0.0, app.on.slab.slow - 0.5) }
+    let (w, h, heat, red) = (app.on.slab.w, app.on.slab.h, app.on.slab.heat, rgb(app.on.slab.colors.red))
+    if app.on.slab.slow > 40.0 { app.on.slab.slow = 0.0; if app.on.slab.drip.most > 1.0 { app.on.slab.drip.most = 1.0; app.on.slab.drip.size(w, h) } else { app.on.slab.tired = true } }
+    if app.on.slab.tired { app.on.slab.rest = min(app.on.slab.rest, 6.0) }
+    let rest = app.on.slab.rest
+    if app.on.slab.hangs > 0.0 {
+        app.on.slab.hangs -= dt
+        if app.on.slab.hangs <= 0.0 { app.on.slab.drip.loosen(0, false); app.on.slab.drip.hang(0, heat, w, h, app.on.slab.busy) }
+    }
+    app.on.slab.owed -= dt * (0.3 + heat)
+    if rest > 0.0 && app.on.slab.owed < 0.0 { app.on.slab.owed = any(2.0, 5.0); app.on.slab.drip.pour(0, 0.2 + heat * 0.25, any(0.0, 1.0), 0.9) }
+    let busy = if app.on.curtain.on { let moves = app.on.slab.run(dt, true); app.on.curtain.move_on(mut app.on.slab, dt) || moves } else if app.on.map.on { let moves = app.on.slab.run(dt, false); app.on.map.pour(mut app.on.slab); moves } else { app.race.pour(mut app.on.slab); false }
+    if app.on.slab.drip.step(dt, app.on.slab.hand) && (rest > -4.0 || rest > -12.0 && app.on.slab.drip.raining()) { busy = true }
+    app.on.slab.drip.draw(red)
+    app.on.slab.hand.calm(dt)
+    app.on.slab.awake = app.on.slab.seen && (busy || rest > 0.0)
+}
+
+/// The pointer over it: `what` is 1 when it comes down, 2 when it moves, and 3 when it is lifted.
+pub fn App.slab_hand(mut app: App, e: El, at: El, what: u32) needs { Web } {
+    if !app.on.slab.drip.on() { return }
+    let (b, id, inside) = (app.on.slab.host.box(), Web.pointer_id(e), app.on.slab.host.holds(at))
+    let (x, y, mouse) = (Web.client_x(e) - b.x, Web.client_y(e) - b.y, said(Web.pointer(e)) == "mouse")
+    if app.on.slab.grip is .Some(g) && g.id == id {
+        let grip = g
+        if what == 3 { app.on.slab.grip = .None; app.on.slab.host.mark("pulling", false); app.on.slab.drip.let_go(); app.on.slab.stir(); return }
+        if grip.on || std.f64.hypot(x - g.x, y - g.y) >= 3.0 {
+            if !grip.on { app.on.slab.host.mark("pulling", true); if grip.hold is .Some(hold) { app.on.slab.drip.pull(hold, x, y) } }
+            grip.on = true
+            grip.x = x
+            grip.y = y
+            app.on.slab.drip.tug(x, y)
+            app.on.slab.grip = .Some(grip)
+        }
+    }
+    if !inside { if app.on.slab.hand.on { app.on.slab.hand.on = false; app.on.slab.wake() }; return }
+    if what == 3 { return }
+    app.on.slab.stir()
+    let own: Option<u64> = if app.on.slab.tired || at.up("a, input, select, button").is() { .None } else { app.on.curtain.near(x, y) }
+    let hold: Option<Hold> = if app.on.slab.tired || own is .Some(_) || at.up("a, input, select, button").is() { .None } else { app.on.slab.drip.near(x, y) }
+    let found = own is .Some(_) || hold is .Some(_)
+    if what == 1 {
+        if found && Web.button(e) == 0 { app.on.slab.grip = .Some(Grip { own, hold, x, y, id }) } else { let w = app.on.slab.w; app.on.slab.drip.shake(0, 0.5, part_at(x, w)) }
+    } else { app.on.slab.hand.move_to(x, y, Web.time(e), mouse); if mouse && app.on.slab.grip is .None { app.on.slab.host.mark("sticky", found) } }
+}

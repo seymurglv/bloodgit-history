@@ -1,0 +1,130 @@
+/// Numbers, dates and names as people read them.
+namespace browser
+
+pub fn min(a: f64, b: f64) -> f64 { std.f64.min(a, b) }
+pub fn max(a: f64, b: f64) -> f64 { std.f64.max(a, b) }
+pub fn clamp(x: f64, low: f64, high: f64) -> f64 { max(low, min(high, x)) }
+pub fn mix(a: f64, b: f64, part: f64) -> f64 { a + (b - a) * part }
+pub fn least(xs: [f64]) -> f64 { let x = std.f64.INFINITY; for y in xs { x = min(x, y) }; x }
+pub fn most(xs: [f64]) -> f64 { let x = -std.f64.INFINITY; for y in xs { x = max(x, y) }; x }
+/// Where the biggest is, the first of them.
+pub fn top_of(xs: [f64]) -> u64 { let at: u64 = 0; for i in 0..xs.len() { if xs[i] > xs[at] { at = i } }; at }
+
+/// With so many digits after the point.
+pub fn fix(x: f64, digits: u64) -> str {
+    let one = std.f64.pow(10.0, digits.to_f64())
+    let n = std.f64.round(std.f64.abs(x) * one)
+    if !(n < 1e18) { return "0" }
+    let (whole, rest) = (n.to_u64(), "")
+    for _ in 0..digits { rest = "${whole % 10}$rest"; whole = whole / 10 }
+    "${if x < 0.0 && n > 0.0 { "-" } else { "" }}$whole${if digits > 0 { "." } else { "" }}$rest"
+}
+/// Without the zeros at its end.
+pub fn trim(x: f64, digits: u64) -> str {
+    let (out, point) = (fix(x, digits), digits > 0)
+    while point && (out.ends_with("0") || out.ends_with(".")) { point = !out.ends_with("."); out = out[0..out.len() - 1].clone() }
+    out
+}
+pub fn px(x: f64) -> str { "${fix(x, 1)}px" }
+/// `12,345`
+pub fn num(x: f64) -> str { let whole = std.f64.round(x); "${if whole < 0.0 { "-" } else { "" }}${bloodgit.commas(std.f64.abs(whole).to_u64())}" }
+/// `12.3K`
+pub fn short(x: f64) -> str { if x >= 1e6 { "${trim(x / 1e6, 1)}M" } else if x >= 1000.0 { "${trim(x / 1000.0, 1)}K" } else { trim(x, 3) } }
+pub fn plural(x: f64, one: str) -> str { "${num(x)} $one${if x == 1.0 { "" } else { "s" }}" }
+/// `4.2%` would say too much: `4%`, and `<1%` for what is nearly nothing.
+pub fn percent(part: f64) -> str { if part > 0.0 && part < 0.01 { "<1%" } else { "${num(part * 100.0)}%" } }
+pub fn times(x: f64) -> str { "×${if x >= 10.0 { num(x) } else { fix(x, 1) }}" }
+pub fn ordinal(n: u64) -> str {
+    let end = if n % 100 > 10 && n % 100 < 14 { "th" } else if n % 10 == 1 { "st" } else if n % 10 == 2 { "nd" } else if n % 10 == 3 { "rd" } else { "th" }
+    "$n$end"
+}
+
+/// The parts of `text` between the places where `by` stands.
+pub fn pieces(text: str, by: str) -> Vec<str> {
+    let (out, from, at): (Vec<str>, u64, u64) = ([], 0, 0)
+    if by == "" { return [text.clone()] }
+    while at + by.len() <= text.len() { if same(text, at, by) { out.push(text[from..at].clone()); at += by.len(); from = at } else { at += 1 } }
+    out.push(text[from..text.len()].clone())
+    out
+}
+priv fn same(text: str, at: u64, what: str) -> bool { for i in 0..what.len() { if text.byte(at + i) != what.byte(i) { return false } }; true }
+pub fn joined(parts: [str], by: str) -> str { let out = ""; for i in 0..parts.len() { if i > 0 { out.push(by) }; out.push(parts[i]) }; out }
+pub fn swap(text: str, what: str, by: str) -> str { joined(pieces(text, what), by) }
+pub fn lower(text: str) -> str { let out = std.bytes.Bytes.new(); for c in std.bytes.of_str(text) { out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }; std.bytes.Bytes.into_str_lossy(move out) }
+/// The numbers of `keys`, the one with the biggest key first.
+pub fn ranked(keys: [f64]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() {
+        out.push(i)
+        let at = i
+        while at > 0 && keys[out[at - 1]] < keys[i] { out[at] = out[at - 1]; at -= 1 }
+        out[at] = i
+    }
+    out
+}
+
+/// `text` where something is so, and nothing where it isn't.
+pub fn when(so: bool, text: str) -> str { if so { text.clone() } else { "" } }
+pub fn esc(text: str) -> str { bloodgit.escape(text) }
+/// Every one of `xs` in markup, one after the other.
+pub fn each<T>(xs: [T], f: (u64, T) -> str from { f }) -> str { let out = ""; for i in 0..xs.len() { out.push(f(i, xs[i])) }; out }
+
+pub fn day_long(day: i64) -> str { bloodgit.long_day(day) }
+pub fn day_short(day: i64) -> str { let d = bloodgit.date_of(day); "${d.day.to_u64()} ${std.time.month_short(d.month)}" }
+pub fn year_of(day: i64) -> i64 { bloodgit.date_of(day).year.to_i64() }
+pub fn month_long(day: i64) -> str { let d = bloodgit.date_of(day); "${std.time.month_long(d.month)} ${d.year}" }
+/// `Thursday 24 December 2026`
+pub fn day_full(day: i64) -> str {
+    let names = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"]
+    "${names[(day % 7).to_u64()]} ${bloodgit.date_of(day).day.to_u64()} ${month_long(day)}"
+}
+/// `2026-12-24`
+pub fn day_iso(day: i64) -> str {
+    let d = bloodgit.date_of(day)
+    "${d.year}-${two(d.month.to_u64())}-${two(d.day.to_u64())}"
+}
+priv fn two(n: u64) -> str { "${if n < 10 { "0" } else { "" }}$n" }
+/// The first day of a month, which may be a later year's: month 12 is the next January.
+pub fn day_in(year: i64, month: i64 = 0) -> i64 {
+    std.time.days_from_civil(std.time.Date { year: (year + month / 12).to_i32(), month: std.time.Month((month % 12 + 1).to_u8()), day: 1 })
+}
+/// Reads what [[day_iso]] writes.
+pub fn day_from(text: str) -> Option<i64> {
+    let parts = [day(p) for p in pieces(text, "-")]
+    if parts.len() != 3 || parts[0] < 1970 || parts[0] > 2099 || parts[1] < 1 || parts[1] > 12 || parts[2] < 1 || parts[2] > 31 { return .None }
+    .Some(day_in(parts[0], parts[1] - 1) + parts[2] - 1)
+}
+/// `7 to 28 Sep 2023`, without saying the month or the year twice.
+pub fn days_of(from: i64, to: i64) -> str {
+    if from == to { return day_long(from) }
+    let (a, b) = (bloodgit.date_of(from), bloodgit.date_of(to))
+    if a.year != b.year { "${day_long(from)} to ${day_long(to)}" } else if a.month != b.month { "${day_short(from)} to ${day_long(to)}" } else { "${a.day.to_u64()} to ${day_long(to)}" }
+}
+
+/// The two halves of `owner/name`.
+pub fn halves(repo: str) -> (str, str) { let p = pieces(repo, "/"); (p[0].clone(), if p.len() > 1 { p[1].clone() } else { "" }) }
+pub fn short_name(repo: str) -> str { halves(repo).1 }
+pub fn like(a: str, b: str) -> bool { lower(a) == lower(b) }
+/// The names without their owners, or with them where two would read the same.
+pub fn names_of(repos: [str]) -> Vec<str> { [if [0u8 for r in repos if like(short_name(r), short_name(one))].len() > 1 { one.clone() } else { short_name(one) } for one in repos] }
+/// Reads `owner/name` or an address on GitHub.
+pub fn repo_in(text: str) -> Option<str> {
+    let rest = text.trim()
+    for start in ["https://", "http://", "www.", "github.com/"] { if lower(rest).starts_with(start) { rest = rest[start.len()..rest.len()].clone() } }
+    rest = pieces(pieces(rest, "?")[0], "#")[0].clone()
+    let parts = pieces(rest, "/")
+    if parts.len() < 2 { return .None }
+    let name = parts[1].clone()
+    if name.ends_with(".git") { name = name[0..name.len() - 4].clone() }
+    if try { bloodgit.Repo.from_parts(parts[0], name)? } is .Ok(repo) { .Some(repo.to_str()) } else { .None }
+}
+/// How long the longest word of a name is, so that its size can be fitted to a narrow screen.
+pub fn longest_word(name: str) -> u64 {
+    let (now, longest): (u64, u64) = (0, 0)
+    for c in std.bytes.of_str(name) { now = if c == '/' || c == '-' || c == ' ' { 0 } else { now + 1 }; longest = std.num.max(longest, now) }
+    longest + 1
+}
+/// A name that may also break after the slash.
+pub fn parted(repo: str) -> str { swap(esc(repo), "/", "/<wbr>") }
+/// Names as an address takes them.
+pub fn listed_in(names: [str]) -> str { joined(names, ",") }

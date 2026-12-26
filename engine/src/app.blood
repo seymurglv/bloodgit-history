@@ -1,0 +1,131 @@
+/// The second program in the visitor's browser, for a site without a server: it reads from GitHub what no file holds, and
+/// draws its pictures. It runs in a worker, so the page goes on meanwhile. The page writes `TOKEN`, and below it an
+/// address: `repo/OWNER/NAME`, or that of a picture, `/OWNER/NAME.svg`.
+namespace engine
+
+priv const MESSAGE: u32 = 1
+/// From here on a number belongs to a question: three for each, a response, what it holds, and nothing.
+priv const SENT: u32 = 30
+priv const FONTS: [str; 3] = ["/-/web/fonts/poster-title.ttf", "/-/web/fonts/poster-text.ttf", "/-/web/fonts/poster-bold.ttf"]
+
+/// A repository that is being read. A reading is run again and again, each time with the answers that were missing the last time.
+priv struct Reading { repo: bloodgit.Repo, asked: Vec<str>, began: i64 }
+/// A question to GitHub or Hacker News, or for a font, for the reading of that name, and what came back.
+priv struct Sent { id: u32, of: str, question: str, report: str = "", answer: Option<Vec<u8>> = .None }
+
+pub struct Engine { priv token: str = "", priv next: u32 = SENT, priv readings: Vec<Reading> = [], priv sent: Vec<Sent> = [], priv known: Vec<bloodgit.Entry> = [], priv drawings: Vec<str> = [] }
+
+/// The answers that are there. What isn't, is `wanted`.
+priv struct Desk { here: Vec<(str, str)>, wanted: Vec<str> = [] }
+priv layer Post(desk: std.sync.Shared<std.sync.Mutex<Desk>>, token: bool): bloodgit.Answers {
+    fn find(question: str) -> Option<str> {
+        desk.with_mutex({ mut d =>
+            for h in d.here { if h.0 == question { return .Some(h.1.clone()) } }
+            d.wanted.push(question.clone())
+            .None
+        })
+    }
+    fn missing() -> bool { desk.with_mutex({ mut d => d.wanted.len() > 0 }) }
+    fn has_token() -> bool { token }
+}
+
+priv fn say(how: str, path: str, body: str) needs { browser.Web } { browser.Web.post(browser.WORLD, "$how $path\n$body") }
+
+pub fn Engine.start() -> Engine needs { browser.Web } {
+    browser.WORLD.on("message", MESSAGE)
+    browser.Web.post(browser.WORLD, "ready ")
+    Engine {}
+}
+
+pub fn Engine.on(mut e: Engine, what: u32, it: browser.El) needs { browser.Web } {
+    if what == MESSAGE {
+        let (token, path) = browser.cut(browser.said(browser.Web.message(it)), "\n")
+        e.token = token
+        e.asked(path)
+        return
+    }
+    let step = (what - SENT) % 3
+    let .Some(i) = e.sent.find_index({ s => s.id == what - step }) else { return }
+    if step == 0 {
+        let heads = browser.Web.headers(it)
+        let (left, reset) = (browser.said(browser.Web.header(heads, "x-ratelimit-remaining")), browser.said(browser.Web.header(heads, "x-ratelimit-reset")))
+        if e.sent[i].of != "" { e.sent[i].report = "\n${browser.Web.status(it)} ${if left == "" { "1" } else { left }} ${if reset == "" { "0" } else { reset }}" }
+        browser.Web.then(browser.Web.read_bytes(it), what + 1, what + 2)
+        return
+    }
+    if e.sent[i].answer is .Some(_) { return }
+    let answer = if step == 1 { browser.held(browser.Web.bytes_of(it)) } else { [] }
+    for b in std.bytes.of_str(if step == 1 { e.sent[i].report.clone() } else { "\n0" }) { answer.push(b) }
+    e.sent[i].answer = .Some(answer)
+    e.go_on()
+}
+
+/// Sends a question on its way, unless it was. The token is GitHub's alone.
+priv fn Engine.send(mut e: Engine, of: str, question: str) needs { browser.Web } {
+    if e.sent.any({ s => s.of == of && s.question == question }) { return }
+    let (address, body) = browser.cut(question, "\n")
+    let options = "\"credentials\":\"omit\",\"referrerPolicy\":\"no-referrer\""
+    if e.token != "" && address.starts_with("https://api.github.com/") { options = "$options,\"headers\":{\"Authorization\":\"Bearer ${e.token}\"}" }
+    if body != "" { options = "$options,\"method\":\"POST\",\"body\":${std.json.encode(body)}" }
+    let id = e.next
+    e.next += 3
+    e.sent.push(Sent { id, of: of.clone(), question: question.clone() })
+    browser.Web.then(browser.Web.fetch(browser.WORLD, address, "{$options}"), id, id + 2)
+    let _ = browser.Web.timeout(browser.WORLD, id + 2, 30000.0) // nobody waits longer for an answer
+}
+
+priv fn Engine.asked(mut e: Engine, path: str) needs { browser.Web } {
+    let name = browser.swap(browser.swap(browser.cut(path, "?").0, ".svg", ""), ".png", "")
+    let repo = try { bloodgit.Repo.parse(browser.cut(name, "/").1)? } catch { error => { say("bad", path, bloodgit.error_json(error, name)); return } }
+    if path.starts_with("/") && e.known.any({ k => k.repo.key() == repo.key() }) { e.drawings.push(path.clone()) } else if e.readings.find_index({ r => r.repo.key() == repo.key() }) is .Some(i) { e.readings[i].asked.push(path.clone()) } else { e.readings.push(Reading { repo, asked: [path.clone()], began: (browser.Web.now(browser.Web.date(browser.WORLD)) / 1000.0).to_i64() }) }
+    e.go_on()
+}
+
+/// Goes on with everything for which there may be an answer now.
+priv fn Engine.go_on(mut e: Engine) needs { browser.Web } {
+    for r in std.mem.take(mut e.readings) {
+        let key = r.repo.key()
+        let desk = std.sync.Shared.new_mutex(Desk { here: [(s.question.clone(), std.text.from_utf8_lossy(s.answer ?? [])) for s in e.sent if s.of == key && s.answer is .Some(_)] })
+        let read: Result<Option<bloodgit.Record>, bloodgit.Error> = provide { Post(desk, e.token != ""), std.tasks.Tasks.Deterministic } { try bloodgit.read_again(r.repo, r.began) }
+        let wanted = desk.with_mutex({ mut d => d.wanted.clone() })
+        std.sync.Shared.release_mutex(move desk)
+        let done: Result<Option<bloodgit.Entry>, bloodgit.Error> = match move read { .Ok(.Some(record)) => (try bloodgit.Entry.from_record(record)).map({ move one => Option.Some(one) }), .Ok(.None) => .Ok(.None), .Err(error) => .Err(error) }
+        match move done {
+            .Ok(.None) => {
+                for question in wanted { e.send(key, question) }
+                let (pages, here) = ([0u8 for s in e.sent if s.of == key].len(), [0u8 for s in e.sent if s.of == key && s.answer is .Some(_)].len())
+                for path in r.asked { say("wait", path, bloodgit.error_json(.Pending { done: here, pages }, r.repo.to_str())) }
+                e.readings.push(r.clone())
+            },
+            .Ok(.Some(entry)) => {
+                e.sent.retain { s => s.of != key }
+                for path in r.asked { if path.starts_with("/") { e.drawings.push(path.clone()) } else { say("good", path, bloodgit.repo_json(entry)) } }
+                e.known.push(move entry)
+            },
+            .Err(error) => {
+                e.sent.retain { s => s.of != key }
+                for path in r.asked { say("bad", path, bloodgit.error_json(error, r.repo.to_str())) }
+            },
+        }
+    }
+    if e.drawings.is_empty() { return }
+    let fonts: Vec<bloodgit.Font> = []
+    for name in FONTS {
+        e.send("", name)
+        for s in e.sent { if s.question == name && s.answer is .Some(file) { if try { bloodgit.Font.parse(file)? } is .Ok(font) { fonts.push(font) } } }
+    }
+    if fonts.len() < 3 { return }
+    for path in std.mem.take(mut e.drawings) {
+        for k in e.known { if browser.lower(path).starts_with("/${k.repo.key()}.") || k.aliases.any({ a => browser.lower(path).starts_with("/$a.") }) {
+            let png = path.ends_with(".png")
+            let file = if png { bloodgit.poster([k.clone()], bloodgit.Fonts { title: fonts[0].clone(), text: fonts[1].clone(), bold: fonts[2].clone() }) } else { std.bytes.of_str(bloodgit.card(k, if path.ends_with("light") { .Light } else { .Dark }, fonts[0])) }
+            say("good", path, "data:image/${if png { "png" } else { "svg+xml" }};base64,${std.enc.base64_str(file, .Standard)}")
+            break
+        } }
+    }
+}
+
+@export("start")
+pub fn start() -> u64 needs { browser.Web } { std.hot.box_new<Engine>(Engine.start()) }
+@export("event")
+pub fn event(engine: u64, what: u32, it: browser.El) needs { browser.Web } { std.hot.with_box_mut<Engine, ()>(engine, { mut e => e.on(what, it) }) }

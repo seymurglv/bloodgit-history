@@ -1,0 +1,1 @@
+{ "allow": ["bool_param_flag", "large_copy_struct", "swappable_str_params"] }

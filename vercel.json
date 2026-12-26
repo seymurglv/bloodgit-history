@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "installCommand": "",
-  "buildCommand": "node static/build.mjs dist",
+  "buildCommand": "./bloodgit-history build dist/site",
   "outputDirectory": "dist/site",
   "cleanUrls": true,
   "trailingSlash": false,

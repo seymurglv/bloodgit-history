@@ -1,0 +1,546 @@
+/// A page of blocks that fits on one screen. One of them is big and shows everything it has, the others show their answer.
+/// A click makes a block the big one, dragging gives it another place, and the browser remembers the places.
+namespace browser
+
+priv const GAP: f64 = 14.0
+priv const AWAKE: f64 = 40.0 // seconds blood goes on while nobody touches the page
+priv const SKY: f64 = 34.0 // how far above the blocks the vessels reach
+const NOWHERE: Box = Box { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+
+// What pulls a block to its place: how hard, and how much it is braked. It is quick, and goes a little too far.
+priv const PULL: (f64, f64) = (210.0, 23.0)
+priv const FALL: (f64, f64) = (95.0, 4.0) // it lands hard, and springs back a little
+priv const SINK: (f64, f64) = (26.0, 0.0)
+priv const HELD: (f64, f64) = (900.0, 46.0) // in the hand it follows at once
+
+/// `late` and `fresh` are seconds until it begins to move, and until new drips hang on it.
+priv struct Block {
+    el: El, name: str, now: Box = NOWHERE, goal: Box = NOWHERE, speed: Box = NOWHERE,
+    settled: bool = false, still: bool = false, coming: bool = false, sinks: bool = false, late: f64 = 0.0, fresh: f64 = -1.0,
+}
+/// A tube drawn as glass on the page, with blood in it.
+priv struct Vial { el: El, i: u64, small: bool, pane: El, share: f64 = 0.0, rate: f64 = 0.0, show: f64 = 0.0, tint: Option<[f64; 3]> }
+/// What a pointer does: it presses a block, and then lifts it, or it pulls at the blood.
+@derive(Copy) priv struct Drag { i: u64, x: f64, y: f64, id: i32, on: bool = false, touch: bool, held: f64 = 0.0, from: Box = NOWHERE, big: bool = false }
+@derive(Copy) priv struct Tug { hold: Hold, x: f64, y: f64, id: i32, on: bool = false }
+
+pub struct Blocks {
+    on: bool = false, host: El = NONE, kept: str = "", heat: f64 = 0.5, dry: f64 = 0.0, pulse: f64 = 0.0,
+    all: Vec<Block> = [], usual: Vec<str> = [], homes: Vec<str> = [], homes_before: Vec<str> = [], open: str = "", above: u64 = NOBODY, places: Vec<Box> = [],
+    wide: f64 = 0.0, high: f64 = 0.0, tall: f64 = 0.0, more: f64 = 0.0,
+    awake: bool = false, rest: f64 = AWAKE, seen: bool = true, slow: f64 = 0.0, tired: bool = false, owed: f64 = 2.5, due: f64 = 0.8,
+    hand: Hand = Hand {}, drag: Option<Drag> = .None, tug: Option<Tug> = .None, dragged: f64 = 0.0,
+    drip: Drip = Drip {}, veins: Veins = Veins {}, sprouted: str = "", tubes: Vec<Vial> = [], glazed: bool = false, red: [f64; 3] = [0.0, 0.0, 0.0], vein: [f64; 3] = [0.0, 0.0, 0.0], path: str = "",
+}
+priv const NOBODY: u64 = 99
+
+/// Begins with the blocks that are on the page. With `falls` they come down from above, one after another. `pulse` is how
+/// often the heart under them beats in a minute; with 0 it beats when `beat` is called.
+pub fn App.blocks_begin(mut app: App, heat: f64, dry: f64, pulse: f64, falls: bool) needs { Web } {
+    let host = app.main.one(".blocks").keep()
+    Web.listen(host, "touchmove", TOUCH, "{\"passive\":false}")
+    let kept = if app.page() == "home" { "blocks-home" } else if app.page() == "compare" { "blocks-compare" } else { "blocks" }
+    let b = Blocks { on: true, host, kept: kept.clone(), heat, dry, pulse, all: [Block { el: el.keep(), name: el.attr("data-block") } for el in host.children()], path: app.path.clone() }
+    b.usual = [b.all[i].name.clone() for i in 1..b.all.len()]
+    for name in pieces(swap(swap(swap(stored(kept), "\"", ""), "[", ""), "]", ""), ",") { if b.usual.contains(name) && !b.homes.contains(name) { b.homes.push(name.clone()) } }
+    for name in b.usual { if !b.homes.contains(name) { b.homes.push(name.clone()) } }
+    b.open = b.all[0].name.clone()
+    if b.usual.contains(app.asks("open")) { b.open = app.asks("open") }
+    b.recolor()
+    b.lay(true)
+    b.show()
+    if falls && !still() { b.come() }
+    host.mark("laid", true)
+    if !still() {
+        b.veins = Veins.behind(host)
+        b.drip = Drip.over(host, b.all.len())
+        host.mark("veined", b.veins.on())
+        host.mark("bled", b.drip.on())
+        b.stretch()
+        if b.drip.on() { b.start() }
+    }
+    b.wake()
+    app.main.one("[data-do=usual]").flag("hidden", !b.moved())
+    Web.observe(app.sizes, host)
+    Web.observe(app.sights, host)
+    app.blocks = move b
+}
+
+/// They fall in, the lower ones first.
+priv fn Blocks.come(mut b: Blocks) needs { Web } {
+    let top = b.host.box().y
+    let order = b.from_below()
+    for n in 0..order.len() {
+        let i = order[n]
+        b.all[i].now.y = -b.all[i].goal.h - 160.0 - top
+        b.all[i].coming = true
+        b.all[i].settled = false
+        b.all[i].late = 0.05 + n.to_f64() * 0.075
+        b.all[i].put()
+    }
+}
+/// They fall out of the page. It takes half a second.
+pub fn App.blocks_leave(mut app: App) needs { Web } {
+    let order = app.blocks.from_below()
+    for n in 0..order.len() { let i = order[n]; app.blocks.leave(i); app.blocks.all[i].late = n.to_f64() * 0.035; app.blocks.all[i].sinks = true; app.blocks.all[i].goal.y = Web.inner_height(WORLD) + 200.0 }
+    app.blocks.wake()
+}
+priv fn Blocks.from_below(b: Blocks) -> Vec<u64> {
+    ranked([k.goal.y * 10000.0 - k.goal.x for k in b.all])
+}
+priv fn Blocks.named(b: Blocks, name: str) -> u64 { b.all.find_index({ k => k.name == name }) ?? 0 }
+pub fn Blocks.moved(b: Blocks) -> bool { b.homes != b.usual }
+/// The block at an element.
+priv fn Blocks.at(b: Blocks, el: El) -> Option<u64> needs { Web } { b.all.find_index({ k => k.el.holds(el) }) }
+
+// Places
+
+/// The rooms on the page: the big one, then the small ones.
+priv fn Blocks.rooms(mut b: Blocks) -> Vec<Box> needs { Web } {
+    let (wide, high) = (Web.client_width(b.host), Web.inner_height(WORLD))
+    b.wide = wide
+    b.high = high
+    if wide >= 940.0 {
+        b.tall = clamp(high - b.host.box().y - Web.scroll_y(WORLD) - GROUND - 10.0, 560.0, 940.0)
+        let row = std.f64.round(clamp(b.tall * 0.245, 138.0, 200.0))
+        let (w, side) = ((wide - GAP * 3.0) / 4.0, (b.tall - row - GAP * 2.0) / 2.0)
+        let last = w * 3.0 + GAP * 3.0
+        let rooms: Vec<Box> = [Box { x: 0.0, y: 0.0, w: w * 3.0 + GAP * 2.0, h: b.tall - row - GAP }, Box { x: last, y: 0.0, w, h: side }, Box { x: last, y: side + GAP, w, h: side }]
+        for i in 0..4 { rooms.push(Box { x: i.to_f64() * (w + GAP), y: b.tall - row, w, h: row }) }
+        return rooms
+    }
+    let (across, gap, big, h): (u64, f64, f64, f64) = if wide >= 620.0 { (3, GAP, 500.0 + b.more, 152.0) } else { (2, 10.0, 474.0 + b.more, 172.0) }
+    let w = (wide - gap * (across - 1).to_f64()) / across.to_f64()
+    let rooms: Vec<Box> = [Box { x: 0.0, y: 0.0, w: wide, h: big }]
+    for i in 0..b.usual.len() { rooms.push(Box { x: (i % across).to_f64() * (w + gap), y: big + gap + (i / across).to_f64() * (h + gap), w, h }) }
+    b.tall = rooms[rooms.len() - 1].y + h
+    rooms
+}
+/// On a phone the big block grows by what its chart lacks, as a list of names stands below it there.
+pub fn App.blocks_grow(mut app: App) needs { Web } {
+    let (stage, board) = (app.main.one("[data-board] .stage"), app.main.one("[data-board]"))
+    if !app.blocks.on || app.blocks.wide >= 940.0 || !stage.is() { return }
+    let more = clamp(app.blocks.more + Web.scroll_height(board) - Web.client_height(board) + 210.0 - Web.client_height(stage), 0.0, 420.0)
+    if std.f64.abs(more - app.blocks.more) > 3.0 { app.blocks.more = more; app.blocks.lay(true); app.blocks.wake() }
+}
+/// The window or the page has another size now.
+pub fn Blocks.fit(mut b: Blocks) needs { Web } { if b.on && (Web.client_width(b.host) != b.wide || Web.inner_height(WORLD) != b.high) { b.lay(true); b.wake() } }
+
+/// Works out where every block belongs; with `now` they are there at once.
+priv fn Blocks.lay(mut b: Blocks, now: bool) needs { Web } {
+    b.places = b.rooms()
+    let (big, small, quick) = (b.places[0], b.places[1], now || still())
+    for (name, value) in [("height", b.tall), ("--big-w", big.w), ("--big-h", big.h), ("--small-w", small.w)] { b.host.css(name, px(value)) }
+    for i in 0..b.all.len() {
+        let room = b.room_of(i)
+        b.all[i].el.css("--small-h", px(if b.all[i].name == b.open { small.h } else { room.h }))
+        let was = b.all[i].goal
+        if !quick && any_of(was, room, { p, q => std.f64.abs(p - q) > 1.0 }) { b.leave(i) }
+        b.all[i].goal = room
+        if quick { b.all[i].now = room; b.all[i].speed = NOWHERE }
+        b.all[i].put()
+    }
+    b.stretch()
+}
+/// The main block stands in for the one that is big.
+priv fn Blocks.key(b: Blocks, i: u64) -> str { if i == 0 { b.open.clone() } else { b.all[i].name.clone() } }
+priv fn Blocks.room_of(b: Blocks, i: u64) -> Box { if b.all[i].name == b.open { b.places[0] } else { let key = b.key(i); b.places[1 + (b.homes.find_index({ h => h == key }) ?? 0)] } }
+priv fn any_of(a: Box, b: Box, so: fn(f64, f64) -> bool) -> bool { so(a.x, b.x) || so(a.y, b.y) || so(a.w, b.w) || so(a.h, b.h) }
+priv fn Block.put(k: Block) needs { Web } { k.el.css("transform", "translate(${fix(k.now.x, 2)}px, ${fix(k.now.y, 2)}px)"); k.el.css("width", "${fix(k.now.w, 2)}px"); k.el.css("height", "${fix(k.now.h, 2)}px") }
+
+/// The canvas and the ground below go with the blocks.
+priv fn Blocks.stretch(mut b: Blocks) needs { Web } { b.drip.size(b.wide, b.tall); b.drip.ground = b.tall + GROUND; b.sprout() }
+/// Lets the vessels grow behind the blocks, from one side of the window to the other: thick ones to every block, and the
+/// hotter the repository, the more fine ones between them.
+priv fn Blocks.sprout(mut b: Blocks) needs { Web } {
+    if !b.veins.on() { return }
+    let (width, height, left) = (Web.client_width(root()), b.tall + SKY + GROUND + 10.0, -std.f64.round(b.host.box().x))
+    let grown = "${fix(width, 0)} ${fix(height, 0)} ${fix(b.heat, 3)}"
+    if b.sprouted == grown { return }
+    b.sprouted = grown
+    let ends: Vec<f64> = []
+    for i in 1..b.places.len() { let r = b.places[i]; for n in [r.x + r.w / 2.0, r.y + r.h / 2.0, 60.0] { ends.push(n) } }
+    for n in [left + 30.0, b.tall * 0.3, 40.0, left + width - 30.0, b.tall * 0.7, 40.0] { ends.push(n) }
+    let (big, seed) = (b.places[0], 7u64)
+    for letter in std.bytes.of_str(b.path) { seed = (seed * 31 + letter.to_u64()) % 65521 }
+    b.veins.grow(left, -SKY, width, height, (big.x + big.w / 2.0, big.y + big.h * 0.62), ends, std.f64.round(clamp(width * height / 2600.0, 120.0, 620.0) * (0.45 + b.heat * 0.55)), seed.to_f64())
+}
+
+/// Marks which block is big, and what in each can be reached.
+priv fn Blocks.show(b: Blocks) needs { Web } { for k in b.all { let open = k.name == b.open; k.el.mark("open", open); k.el.one(".small").flag("inert", open); k.el.one(".large").flag("inert", !open) } }
+
+/// Makes a block the big one. Its place goes to the main block, which every other one stands in for.
+pub fn App.choose(mut app: App, name: str, focus: bool) needs { Web } {
+    if !app.blocks.on || name == app.blocks.open { return }
+    let will = app.blocks.named(name)
+    for k in app.blocks.all { k.el.mark("over", false) }
+    app.blocks.above = will
+    app.blocks.all[will].el.mark("over", true)
+    app.blocks.open = name.clone()
+    app.blocks.show()
+    app.blocks.lay(false)
+    app.blocks.wake()
+    // On a phone the big place is above the small ones: go and look.
+    let top = app.blocks.host.box().y
+    if top < -20.0 { Web.scroll_by(WORLD, "{\"top\":${fix(top - 14.0, 0)},\"behavior\":\"${if still() { "auto" } else { "smooth" }}\"}") }
+    if focus { app.blocks.all[will].el.one(".large").focus() }
+    app.keep([("open", when(will > 0, name))])
+    app.opened(name)
+}
+
+/// Before a block changes its shape: what hangs on it falls.
+priv fn Blocks.leave(mut b: Blocks, i: u64) needs { Web } { b.all[i].settled = false; b.drip.loosen(i, true) }
+
+pub fn App.usual(mut app: App) needs { Web } { app.blocks.homes = app.blocks.usual.clone(); app.blocks.lay(false); app.blocks.wake(); app.blocks_kept() }
+pub fn App.blocks_kept(app: App) needs { Web } {
+    store(app.blocks.kept, if app.blocks.moved() { joined(app.blocks.homes, ",") } else { "" })
+    app.main.one("[data-do=usual]").flag("hidden", !app.blocks.moved())
+}
+priv fn Blocks.swap(mut b: Blocks, name: str, other: str) needs { Web } {
+    if b.homes.find_index({ h => h == name }) is .Some(p) && b.homes.find_index({ h => h == other }) is .Some(q) { b.homes[p] = other.clone(); b.homes[q] = name.clone(); b.lay(false) }
+}
+
+// Blood
+
+/// Where words and pictures stand near the upper edge of a block: blood runs around them.
+priv fn Blocks.busy(b: Blocks, i: u64) -> Vec<(f64, f64, f64)> needs { Web } {
+    let k: view Block = b.all[i]
+    let (pane, from) = (k.el.one(if k.name == b.open { ".large" } else { ".small" }), k.el.box())
+    let (walk, range, out): (El, El, Vec<(f64, f64, f64)>) = (Web.walker(document(), pane, 4), Web.create_range(document()), [])
+    loop {
+        let node = Web.next_node(walk)
+        if !node.is() { break }
+        Web.select_contents(range, node)
+        for r in listed(Web.rects(range)) { r.block_out(from, mut out) }
+    }
+    for thing in pane.all("svg, canvas, .bars, .tube, .mix, .chips li, .add, .find, .stage, .slip, .calendar, .choose") { Web.rect(thing).block_out(from, mut out) }
+    out
+}
+priv fn El.block_out(r: El, from: Box, mut out: Vec<(f64, f64, f64)>) needs { Web } {
+    let (x, y, w) = (Web.left(r) - from.x, Web.top(r) - from.y, Web.width(r))
+    if w > 0.0 && y < 80.0 { out.push((x - 12.0, x + w + 12.0, y)) }
+}
+
+/// How thick it lies. What has dried is still there, though nothing new comes.
+priv fn Blocks.thick(b: Blocks) -> f64 { max(b.heat, b.dry * 0.75) }
+
+/// The first blood: it runs over the upper blocks, and falls from there to the others.
+priv fn Blocks.start(mut b: Blocks) needs { Web } {
+    let thick = b.thick()
+    b.rest = AWAKE
+    b.drip.dry = b.dry
+    b.drip.spill(thick * 1.1)
+    for i in 0..b.all.len() {
+        let now = b.all[i].now
+        b.drip.place(i, now)
+        if b.all[i].coming { continue } // it bleeds when it is there
+        b.drip.pour(i, thick * if now.y > 40.0 { 0.45 } else { 1.0 }, if now.x > b.wide / 2.0 { 0.85 } else { 0.15 }, 0.75, 0.15 + now.y / b.tall * 0.9)
+        b.all[i].settled = true
+        b.all[i].fresh = 0.42 + now.y / b.tall * 0.9
+    }
+}
+priv fn Blocks.hangers(mut b: Blocks, i: u64) needs { Web } {
+    if !b.drip.on() || !b.all[i].settled { return }
+    b.drip.loosen(i, false) // or two sets of them would hang there
+    let (goal, busy, thick) = (b.all[i].goal, b.busy(i), b.thick())
+    b.drip.hang(i, thick, goal.w, goal.h, busy)
+}
+/// What stands in a block has changed: its drips fall, and new ones keep clear of what is there now.
+pub fn App.blocks_fresh(mut app: App, name: str, wait: f64) needs { Web } { if app.blocks.on { let i = app.blocks.named(name); app.blocks.drip.loosen(i, false); app.blocks.all[i].fresh = wait / 1000.0; app.blocks.wake() } }
+/// Something was written in the small side of a block.
+pub fn App.blocks_wrote(mut app: App, name: str) needs { Web } { app.blocks.glazed = false; app.blocks.wake(); if app.blocks.open != name { app.blocks_fresh(name, 200.0) } }
+/// Bleeds as much as a repository does now.
+pub fn App.blocks_heat(mut app: App, l: Life) needs { Web } {
+    app.blocks.heat = heat_of(l)
+    app.blocks.dry = dry_of(l)
+    if app.blocks.pulse > 0.0 { app.blocks.pulse = max(1.0, pulse_of(l)) }
+    app.blocks.glazed = false
+    app.blocks.wake()
+}
+
+/// A block fell onto its place: what is on it splashes, and the ones around it shake.
+priv fn Blocks.land(mut b: Blocks, i: u64) needs { Web } {
+    b.all[i].coming = false
+    b.all[i].speed.y *= 0.32
+    if !b.drip.on() { return }
+    let (goal, heat) = (b.all[i].goal, b.heat)
+    b.drip.pour(i, heat, 0.5, 0.35)
+    b.drip.shake(i, 1.4)
+    b.drip.quaking += 34.0
+    for _ in 0..9 { b.drip.drop(goal.x + any(0.0, goal.w), goal.y - 6.0, any(-160.0, 160.0), any(-420.0, -160.0), any(1.4, 4.0)) }
+    for k in 0..b.all.len() { if k != i && !b.all[k].coming { b.drip.shake(k, 0.3) } }
+}
+/// A block has come to its place.
+priv fn Blocks.arrive(mut b: Blocks, i: u64) needs { Web } {
+    b.all[i].settled = true
+    b.all[i].el.mark("over", false)
+    if b.above == i { b.above = NOBODY }
+    if !b.drip.on() { return }
+    let thick = b.thick()
+    b.drip.shake(i, 0.7)
+    b.drip.quaking += 8.0
+    if b.drip.wet(i) < thick * 2.2 { b.drip.pour(i, thick * 0.8, 0.5, 0.5) }
+    b.all[i].fresh = 0.26
+}
+
+/// The tubes on the page, and the blood in them, which sways when their block moves.
+priv fn Blocks.fill(mut b: Blocks, dt: f64) -> bool needs { Web } {
+    if !b.glazed {
+        b.glazed = true
+        let found: Vec<Vial> = []
+        for i in 0..b.all.len() { for el in b.all[i].el.all("[data-full]") {
+            let tone = el.look("--tone")
+            found.push(Vial { el: el.keep(), i, small: el.up(".small").is(), pane: el.up(".inner").keep(), tint: if tone.starts_with("#") { .Some(rgb(tone)) } else { .None } })
+        } }
+        b.tubes = move found
+    }
+    let (busy, out, above): (bool, Vec<Tube>, Option<Box>) = (false, [], if b.above < b.all.len() { .Some(b.all[b.above].now) } else { .None })
+    for t in mut b.tubes {
+        if !Web.connected(t.el) { continue }
+        let k: view Block = b.all[t.i]
+        let (a, e) = (t.el.box(), k.el.box())
+        let (x, y) = (k.now.x + a.x - e.x, k.now.y + a.y - e.y)
+        // One that is scrolled half away or lies under another block keeps its flat picture.
+        let whole = true
+        if t.pane.is() { let p = t.pane.box(); whole = a.y > p.y - 2.0 && a.y + a.h < p.y + p.h }
+        if above is .Some(u) && b.above != t.i && x + a.w > u.x && x < u.x + u.w && y + a.h > u.y && y < u.y + u.h { whole = false }
+        t.el.mark("full", whole)
+        let here = whole && t.small != (k.name == b.open)
+        let goal = number(t.el.attr("data-full")) + clamp(-k.speed.x * 0.00012, -0.06, 0.06)
+        t.rate += ((goal - t.share) * 90.0 - t.rate * 9.0) * dt
+        t.share = clamp(t.share + t.rate * dt, 0.0, 1.0)
+        t.show = clamp(t.show + if here { dt * 4.0 } else { -dt * 9.0 }, 0.0, 1.0)
+        if std.f64.abs(t.rate) > 0.002 || std.f64.abs(goal - t.share) > 0.002 || t.show > 0.0 && t.show < 1.0 { busy = true }
+        let glass = min(2.5, a.h * 0.13)
+        out.push(Tube { x: x + glass, y: y + a.h / 2.0, w: a.w - glass * 2.0, r: max(1.0, a.h / 2.0 - glass - 0.5), share: t.share, show: t.show, tint: t.tint })
+    }
+    b.drip.tubes = move out
+    busy
+}
+
+/// A drop falls through a small block, past what is written there, and the heart beats.
+pub fn App.shed(mut app: App, name: str) needs { Web } {
+    let i = app.blocks.named(name)
+    app.blocks.veins.beat()
+    let (now, was) = (app.blocks.all[i].now, app.blocks.awake)
+    app.blocks.wake()
+    if !app.blocks.drip.on() || !was || !app.blocks.all[i].settled || name == app.blocks.open { return }
+    let busy = app.blocks.busy(i)
+    let free: Vec<f64> = []
+    for k in 1..15 { let x = k.to_f64() / 16.0 * now.w; if free_at(busy, x, now.h) > 60.0 { free.push(x) } }
+    if free.len() > 0 { app.blocks.drip.drop(now.x + free[any(0.0, free.len().to_f64() - 0.01).to_u64()], now.y + 4.0, 0.0, 30.0, 3.4) }
+}
+
+// Moving
+
+pub fn Blocks.wake(mut b: Blocks) { b.rest = max(b.rest, 6.0); b.awake = b.on && b.seen }
+priv fn Blocks.recolor(mut b: Blocks) needs { Web } { b.red = rgb(b.host.look("--red")); b.vein = rgb(b.host.look("--vein")); b.glazed = false }
+pub fn Blocks.repaint(mut b: Blocks) needs { Web } { if b.on { b.recolor(); b.veins.stale = true; b.wake() } }
+
+/// Everything goes on by `dt` seconds; `gap` is how long the last picture really took.
+pub fn Blocks.tick(mut b: Blocks, dt: f64, gap: f64) needs { Web } {
+    let busy = false
+    b.dragged -= dt
+    if b.drag is .Some(d) && d.touch && !d.on { busy = true; if d.held + dt > 0.32 { b.lift() } else { let g = d; g.held += dt; b.drag = .Some(g) } }
+    for i in 0..b.all.len() {
+        if b.pull(i, dt) { busy = true }
+        if b.all[i].fresh >= 0.0 { busy = true; b.all[i].fresh -= dt; if b.all[i].fresh < 0.0 { b.hangers(i) } }
+    }
+    if b.drip.on() {
+        for i in 0..b.all.len() { let k: view Block = b.all[i]; b.drip.place(i, k.now, k.speed.x, k.speed.y) }
+        if b.fill(dt) { busy = true }
+        b.drip.above = b.above
+        b.drip.dry += (b.dry - b.drip.dry) * min(1.0, dt * 2.5)
+        if std.f64.abs(b.dry - b.drip.dry) > 0.01 { busy = true }
+        b.rest -= min(gap, 0.5)
+        // A machine that can't keep up gets a coarser picture, and in the end blood that soon stands still.
+        b.slow = if gap > 0.034 { b.slow + 1.0 } else { max(0.0, b.slow - 0.5) }
+        if b.slow > 40.0 { b.slow = 0.0; if b.drip.most > 1.0 { b.drip.most = 1.0; b.drip.size(b.wide, b.tall) } else { b.tired = true } }
+        if b.tired { b.rest = min(b.rest, 6.0) }
+        b.seep(dt)
+        // In the end it stands still, but no drop does so in the air.
+        if b.drip.step(dt, b.hand) && (b.rest > -4.0 || b.rest > -12.0 && b.drip.raining()) { busy = true }
+        b.drip.draw(b.red)
+        b.hand.calm(dt)
+        if b.rest > 0.0 && b.heat > 0.05 { busy = true }
+    }
+    if b.veins.on() {
+        if b.pulse > 0.0 && b.rest > 0.0 { b.due -= dt; if b.due <= 0.0 { b.due = 60.0 / b.pulse; b.veins.beat() } }
+        if b.veins.step(dt) { busy = true }
+        b.veins.draw(b.vein, b.red)
+    }
+    if !busy { b.awake = false }
+}
+/// Now and then a little more comes, the more often the hotter the repository.
+priv fn Blocks.seep(mut b: Blocks, dt: f64) needs { Web } {
+    if b.rest <= 0.0 { return }
+    b.owed -= dt * (0.3 + b.heat)
+    if b.owed > 0.0 { return }
+    b.owed = any(1.6, 4.2)
+    let i = any(0.0, b.all.len().to_f64() - 0.01).to_u64()
+    if b.all[i].settled { b.drip.pour(i, 0.22 + b.heat * 0.25, any(0.0, 1.0), 0.9) }
+    // From the lowest ones a drop falls to the ground.
+    let lowest = [k for k in 0..b.all.len() if b.all[k].settled && b.all[k].goal.y + b.all[k].goal.h > b.tall - 4.0]
+    if lowest.len() > 0 && any(0.0, 1.0) < 0.3 + b.heat * 0.4 { b.drip.fall(lowest[any(0.0, lowest.len().to_f64() - 0.01).to_u64()]) }
+}
+
+priv fn Blocks.pull(mut b: Blocks, i: u64, dt: f64) -> bool needs { Web } {
+    let held = if b.drag is .Some(d) { d.i == i && d.on } else { false }
+    if b.all[i].late > 0.0 { b.all[i].late -= dt; return true }
+    let (stiff, brake) = if held { HELD } else if b.all[i].coming { FALL } else if b.all[i].sinks { SINK } else { PULL }
+    let left = dt
+    while left > 0.0005 {
+        let step = min(left, 0.008)
+        spring(mut b.all[i].now.x, mut b.all[i].speed.x, b.all[i].goal.x, stiff, brake, step)
+        spring(mut b.all[i].now.y, mut b.all[i].speed.y, b.all[i].goal.y, stiff, brake, step)
+        spring(mut b.all[i].now.w, mut b.all[i].speed.w, b.all[i].goal.w, stiff, brake, step)
+        spring(mut b.all[i].now.h, mut b.all[i].speed.h, b.all[i].goal.h, stiff, brake, step)
+        left -= 0.008
+    }
+    if b.all[i].sinks { b.all[i].put(); return true }
+    let landed = b.all[i].coming && b.all[i].now.y >= b.all[i].goal.y
+    let calm = !any_of(b.all[i].now, b.all[i].goal, { p, q => std.f64.abs(p - q) >= 0.15 }) && !any_of(b.all[i].speed, NOWHERE, { p, _ => std.f64.abs(p) >= 3.0 })
+    if calm { b.all[i].now = b.all[i].goal; b.all[i].speed = NOWHERE; if b.all[i].still && !landed { return false } }
+    b.all[i].still = calm
+    b.all[i].put()
+    let near = !b.all[i].settled && !held && !any_of(b.all[i].now, b.all[i].goal, { p, q => std.f64.abs(p - q) >= 3.0 }) && !any_of(b.all[i].speed, NOWHERE, { p, _ => std.f64.abs(p) >= 60.0 })
+    if landed { b.land(i) }
+    if near { b.arrive(i) }
+    true
+}
+priv fn spring(mut x: f64, mut speed: f64, goal: f64, stiff: f64, brake: f64, dt: f64) { speed += ((goal - x) * stiff - speed * brake) * dt; x += speed * dt }
+
+// The hand
+
+priv fn Blocks.spot(b: Blocks, e: El) -> (f64, f64) needs { Web } { let h = b.host.box(); (Web.client_x(e) - h.x, Web.client_y(e) - h.y) }
+/// What of the blood can be pulled there: buttons and links come first.
+priv fn Blocks.hold(b: Blocks, at: El, x: f64, y: f64) -> Option<Hold> needs { Web } { if at.up("a, input, select, button:not(.cover)").is() { .None } else { b.drip.near(x, y) } }
+
+/// A pointer went down over the blocks.
+pub fn Blocks.down(mut b: Blocks, e: El, at: El) needs { Web } {
+    if Web.button(e) != 0 || b.drag is .Some(_) { return }
+    let .Some(i) = b.at(at) else { return }
+    let ((x, y), id, touch, now) = (b.spot(e), Web.pointer_id(e), said(Web.pointer(e)) != "mouse", b.all[i].now)
+    b.wake()
+    if b.hold(at, x, y) is .Some(hold) { b.tug = .Some(Tug { hold, x, y, id }); return }
+    if b.all[i].name == b.open { return }
+    b.drag = .Some(Drag { i, x, y, id, touch })
+    b.all[i].el.mark("pressed", true)
+    b.drip.shake(i, 0.55, part_at(x - now.x, now.w))
+}
+/// It moved, over the blocks or not.
+pub fn Blocks.move_to(mut b: Blocks, e: El, at: El) needs { Web } {
+    let ((x, y), id, over) = (b.spot(e), Web.pointer_id(e), b.host.holds(at))
+    if over { b.hand.move_to(x, y, Web.time(e), true); b.rest = AWAKE; b.wake() } else { b.hand.on = false }
+    if b.tug is .Some(t) && t.id == id {
+        if !t.on && std.f64.hypot(x - t.x, y - t.y) < 3.0 { return }
+        if !t.on { let u = t; u.on = true; b.tug = .Some(u); b.host.mark("pulling", true); b.drip.pull(t.hold, x, y) }
+        b.drip.tug(x, y)
+        b.rest = AWAKE
+        b.wake()
+        return
+    }
+    let (mine, lifted, far, touch): (bool, bool, f64, bool) = if b.drag is .Some(d) { (d.id == id, d.on, std.f64.hypot(x - d.x, y - d.y), d.touch) } else { (false, false, 0.0, false) }
+    if !mine { if over && b.drip.on() && said(Web.pointer(e)) == "mouse" { let near = b.hold(at, x, y) is .Some(_); b.host.mark("sticky", near) }; return }
+    if !lifted {
+        if far < 6.0 { return }
+        if touch { b.let_drag(); return } // the finger scrolls
+        b.lift()
+    }
+    b.carry(x, y)
+}
+/// It was let go, or with `lost` taken away. What was dragged onto the big place is big now.
+pub fn App.blocks_up(mut app: App, e: El, lost: bool) needs { Web } {
+    let id = Web.pointer_id(e)
+    if app.blocks.tug is .Some(t) && t.id == id {
+        if t.on && !lost { app.blocks.dragged = 0.06 }
+        app.blocks.tug = .None
+        app.blocks.host.mark("pulling", false)
+        app.blocks.drip.let_go()
+        app.blocks.wake()
+    }
+    let (mine, i, on, big): (bool, u64, bool, bool) = if app.blocks.drag is .Some(d) { (d.id == id, d.i, d.on, d.big) } else { (false, 0, false, false) }
+    if !mine { return }
+    app.blocks.let_drag()
+    if !on { return }
+    if !lost { app.blocks.dragged = 0.06 }
+    app.blocks.all[i].el.mark("over", true)
+    app.blocks.drip.shake(i, 1.1)
+    let name = app.blocks.all[i].name.clone()
+    app.blocks.wake()
+    app.blocks_kept()
+    if big && !lost { app.choose(name, false) } else { app.blocks.lay(false) }
+}
+priv fn Blocks.let_drag(mut b: Blocks) needs { Web } {
+    if b.drag is .Some(d) { b.all[d.i].el.mark("pressed", false); b.all[d.i].el.mark("held", false) }
+    b.drag = .None
+    b.host.mark("dragging", false)
+    b.host.mark("over-big", false)
+}
+/// Whether a finger carries a block, which then goes with it instead of the page.
+pub fn Blocks.carries(b: Blocks) -> bool { if b.drag is .Some(d) { d.on } else { false } }
+pub fn Blocks.touched(b: Blocks) -> bool { if b.drag is .Some(d) { d.touch } else { false } }
+
+priv fn Blocks.lift(mut b: Blocks) needs { Web } {
+    let .Some(d) = b.drag else { return }
+    let (g, i) = (d, d.i)
+    g.on = true
+    g.from = b.all[i].now
+    b.drag = .Some(g)
+    b.homes_before = b.homes.clone()
+    b.all[i].settled = false
+    b.above = i
+    b.all[i].el.mark("held", true)
+    b.host.mark("dragging", true)
+    if finger() { Web.vibrate(Web.navigator(WORLD), 8.0) }
+    b.drip.shake(i, 1.0)
+    b.carry(d.x, d.y)
+}
+/// The block follows the hand, and makes room for itself where it is over another place.
+priv fn Blocks.carry(mut b: Blocks, x: f64, y: f64) needs { Web } {
+    let .Some(d) = b.drag else { return }
+    let (g, i) = (d, d.i)
+    let goal = Box { x: d.from.x + x - d.x - 4.0, y: d.from.y + y - d.y - 4.0, w: d.from.w + 8.0, h: d.from.h + 8.0 }
+    let (cx, cy) = (goal.x + goal.w / 2.0, goal.y + goal.h / 2.0)
+    let over = b.places.find_index({ r => cx > r.x && cx < r.x + r.w && cy > r.y && cy < r.y + r.h }) ?? NOBODY
+    let key = b.key(i)
+    b.host.mark("over-big", over == 0)
+    g.big = over == 0
+    b.drag = .Some(g)
+    if over > 0 && over < NOBODY && b.homes[over - 1] != key {
+        // Only the one below it gives way: whatever it passed on the way there goes back to its place.
+        b.homes = b.homes_before.clone()
+        let other = b.homes[over - 1].clone()
+        b.swap(key, other)
+        b.lay(false)
+    }
+    b.all[i].goal = goal
+    b.wake()
+}
+
+/// A key on a small block: with Shift the arrows move it.
+pub fn App.blocks_key(mut app: App, key: str, at: El) -> bool needs { Web } {
+    let .Some(i) = app.blocks.at(at) else { return false }
+    let back = key == "ArrowLeft" || key == "ArrowUp"
+    if app.blocks.all[i].name == app.blocks.open || !back && key != "ArrowRight" && key != "ArrowDown" { return false }
+    let name = app.blocks.key(i)
+    let p = app.blocks.homes.find_index({ h => h == name }) ?? 0
+    if back && p == 0 || !back && p + 1 == app.blocks.homes.len() { return true }
+    let next = app.blocks.homes[if back { p - 1 } else { p + 1 }].clone()
+    app.blocks.swap(name, next)
+    app.blocks.wake()
+    app.blocks_kept()
+    true
+}
+/// A click over the blocks. Says whether that was all it meant.
+pub fn App.blocks_click(mut app: App, e: El, at: El) -> bool needs { Web } {
+    let b: view Blocks = app.blocks
+    if b.dragged > 0.0 { return true }
+    let .Some(i) = b.at(at) else { return false }
+    if b.all[i].name == b.open { return false }
+    let name = b.all[i].name.clone()
+    app.choose(name, Web.detail(e) == 0)
+    true
+}
+
+pub fn Blocks.end(b: Blocks) needs { Web } { give_back(b.drip.canvas, b.drip.gl); give_back(b.veins.canvas, b.veins.gl) }

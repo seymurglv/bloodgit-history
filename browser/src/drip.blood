@@ -1,0 +1,401 @@
+/// Thick blood on blocks: a film along their upper edges, drips that hang from it, and drops that fall from one block to the
+/// next. It can be pulled off its edge in threads, and what falls past all blocks gathers in puddles. `liquid` moves it
+/// and answers with strokes; here they are melted together and lit.
+namespace browser
+
+priv const NODES: u64 = 132 // of film on every block
+priv const DRIPS: u64 = 96
+priv const DROPS: u64 = 72
+priv const OUT: u64 = 4000
+// Numbers in a row, as in `liquid`.
+priv const BLOCK: u64 = 10
+priv const DRIP: u64 = 11
+priv const DROP: u64 = 5
+priv const STROKE: u64 = 6
+priv const NODE: u64 = 5
+priv const LINKS: u64 = 14 // of a thread
+priv const GROUND_PIECES: u64 = 240
+priv const ROUND: f64 = 16.0 // the corners of a block, as in the stylesheet
+priv const SIDE: f64 = 12.0 // how far down its sides the film reaches
+priv const LEFT: f64 = 24.0 // around the blocks, for what hangs over
+priv const ABOVE: f64 = 14.0
+priv const FOOT: f64 = 64.0
+/// How far below the blocks the ground is.
+pub const GROUND: f64 = 30.0
+priv const DRIED: [f64; 3] = [0.27, 0.05, 0.035] // the color of blood that has dried
+
+priv const STROKES: str = "#version 300 es
+layout(location=0) in vec3 a; layout(location=1) in vec3 b; layout(location=2) in vec3 c; uniform vec2 box, from; out vec2 p; flat out vec3 A, B, C;
+void main() {
+  float far = max(abs(a.z), abs(b.z)) + 9.;
+  vec2 low = min(a.xy, b.xy) - far, high = max(a.xy, b.xy) + far;
+  p = mix(low, high, vec2(gl_VertexID & 1, gl_VertexID >> 1)); A = a; B = b; C = c;
+  gl_Position = vec4((p + from) / box * 2. - 1., 0, 1);
+}"
+// Each stroke is a round body. What it adds falls off with the distance from its skin, so where two meet they become one.
+// An end with a radius below zero goes on in the next stroke: there both fade over into each other.
+priv const MELT: str = "#version 300 es
+precision highp float; in vec2 p; flat in vec3 A, B, C; out vec4 o;
+void main() {
+  vec2 way = B.xy - A.xy, off = p - A.xy; float far = max(length(way), 1e-3); vec2 to = way / far;
+  float s = dot(off, to), share = 1.;
+  if (A.z < 0.) share *= smoothstep(-2.5, 2.5, s); else s = max(s, 0.);
+  if (B.z < 0.) share *= smoothstep(-2.5, 2.5, far - s); else s = min(s, far);
+  float wide = mix(abs(A.z), abs(B.z), clamp(s / far, 0., 1.)), r = max(wide, .5);
+  vec2 d = off - to * s; float skin = (dot(d, d) - r * r) / (2. * r);
+  if (skin > 9. || share <= 0.) discard;
+  float much = exp(-.72 * skin) * min(1., wide * 1.6) * share;
+  o = vec4(C * much, much);
+}"
+priv const LIGHT: str = "#version 300 es
+precision highp float; in vec2 at; uniform sampler2D melt; uniform vec2 box; uniform float dark, ratio, dry; out vec4 o;
+float depth(vec2 p) { return log(max(texture(melt, p / box).a, 1e-5)) / .72 - .1; }
+float rise(vec2 p) { return 2.9 * sqrt(clamp(depth(p), 0., 12.)); }
+vec2 chance(vec2 c) { return fract(sin(vec2(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)))) * 43758.5); }
+// How far it is to the next crack: blood that dries breaks into small plates.
+float plate(vec2 p) {
+  vec2 c = floor(p), q = p - c; float one = 9., two = 9.;
+  for (int y = -1; y < 2; y++) for (int x = -1; x < 2; x++) {
+    vec2 at = vec2(x, y); float far = length(at + .15 + .7 * chance(c + at) - q);
+    if (far < one) { two = one; one = far; } else two = min(two, far);
+  }
+  return two - one;
+}
+void main() {
+  vec2 p = vec2(at.x, at.y) * box;
+  float here = depth(p);
+  float body = smoothstep(-.5, .5, here * ratio * .8);
+  float shade = smoothstep(-3.5, 2., depth(p - vec2(1.5, 3.5))) * (dark > .5 ? .5 : .2) * (1. - body);
+  if (body + shade < .004) discard;
+  vec2 e = vec2(.7, 0);
+  vec3 n = normalize(vec3(rise(p - e) - rise(p + e), rise(p - e.yx) - rise(p + e.yx), 1.5));
+  float lit = max(0., dot(n, normalize(vec3(-.45, -.72, .62))));
+  vec4 made = texture(melt, p / box);
+  vec3 tint = made.rgb / max(made.a, 1e-5); // where two colors meet, each has its share
+  float old = dry * (1. - smoothstep(.45, .75, tint.r)); // what is still fresh on a dry page shines
+  vec3 c = mix(tint * tint * .3, tint * .77, smoothstep(.12, .72, lit));
+  c = mix(c, tint * 1.14, smoothstep(.72, 1., lit) * .75);
+  // Light that went in above comes out below.
+  c += tint * tint * .8 * smoothstep(.35, .95, dot(n.xy, vec2(.5, .84))) * .55;
+  // What lies has a line of light along its back.
+  c += (tint * .6 + .4) * smoothstep(.93, 1., dot(n, normalize(vec3(0, -.66, .75)))) * smoothstep(.5, .95, abs(n.y) / (abs(n.x) + .12 + abs(n.y))) * .42;
+  // A window is mirrored in it, and a second, dim one.
+  vec2 seen = 2. * n.z * n.xy;
+  vec2 q = abs(seen - vec2(-.44, -.7)) - vec2(.2, .13);
+  float bright = min(1., max(tint.r, max(tint.g, tint.b)) * 1.25);
+  bright *= 1. - .85 * old;
+  c += bright * vec3(1., .9, .88) * (1. - smoothstep(0., .1, max(q.x, q.y))) * .8;
+  q = abs(seen - vec2(.62, .2)) - vec2(.05, .3);
+  c += bright * vec3(1., .6, .6) * (1. - smoothstep(0., .14, max(q.x, q.y))) * .16;
+  if (old > .01) c *= mix(1., mix(.3, 1.12, smoothstep(.04, .2, plate(p / 7.))), old) * (1. - .35 * old * (1. - smoothstep(0., 1.6, here)));
+  o = vec4(c * body, body + shade);
+}"
+
+/// The pointer over the blood, and how fast it goes.
+@derive(Copy) pub struct Hand { x: f64 = 0.0, y: f64 = 0.0, u: f64 = 0.0, v: f64 = 0.0, on: bool = false, time: f64 = 0.0 }
+pub fn Hand.move_to(mut h: Hand, x: f64, y: f64, time: f64, on: bool) {
+    let dt = max(4.0, time - h.time) / 1000.0
+    if h.on && dt < 0.12 { h.u += (clamp((x - h.x) / dt, -1600.0, 1600.0) - h.u) * 0.5; h.v += (clamp((y - h.y) / dt, -1600.0, 1600.0) - h.v) * 0.5 }
+    h.x = x
+    h.y = y
+    h.time = time
+    h.on = on
+}
+pub fn Hand.calm(mut h: Hand, dt: f64) { let k = std.f64.exp(-dt * 12.0); h.u *= k; h.v *= k }
+
+/// A glass tube to fill, lying. Without a tint of its own it is red.
+@derive(Copy) pub struct Tube { x: f64, y: f64, w: f64, r: f64, share: f64, show: f64, tint: Option<[f64; 3]> }
+/// What a hand can take hold of: a place on the edge of a block, 0 to 1, and the drip there if there is one.
+@derive(Copy) pub struct Hold { i: u64, part: f64, drip: Option<u64> = .None }
+priv struct Pour { i: u64, want: Vec<f64>, from: f64, age: f64, time: f64 }
+@derive(Copy) priv struct Thread { i: u64, part: f64, room: f64, x: f64, y: f64, count: u64, held: bool, free: f64 = 0.0, strokes: u64 = 0 }
+
+pub struct Drip {
+    canvas: El = NONE, gl: El = NONE, melt: Program = Program {}, light: Program = Program {}, buffer: El = NONE, shades: El = NONE, many: El = NONE, whole: El = NONE, texture: El = NONE, target: El = NONE,
+    count: u64 = 0, w: f64 = 0.0, h: f64 = 0.0, box_w: f64 = 0.0, box_h: f64 = 0.0, ratio: f64 = 1.0, most: f64 = 2.0, above: u64 = 99, dry: f64 = 0.0, strokes: u64 = 0,
+    blocks: Vec<f32> = [], film: Vec<f32> = [], sway: Vec<f32> = [], rate: Vec<f32> = [], drips: Vec<f32> = [], drops: Vec<f32> = [], out: Vec<f32> = [], tints: Vec<f32> = [],
+    pours: Vec<Pour> = [], tubes: Vec<Tube> = [], thread: Option<Thread> = .None, links: Vec<f32> = [], threaded: Vec<f32> = [],
+    ground: f64 = -1.0, quaking: f64 = 0.0, puddles: u64 = 0, deep: Vec<f32> = [], billow: Vec<f32> = [], ripple: Vec<f32> = [], pooled: Vec<f32> = [],
+    /// Strokes of the page's own, six numbers each, and the color of each.
+    more: Vec<f32> = [], hues: Vec<[f64; 3]> = [],
+}
+pub fn zeros(n: u64) -> Vec<f32> { Vec.filled(n, 0.0) }
+
+/// Over `host`, for so many blocks. Without a graphics card that can do it nothing is there.
+pub fn Drip.over(host: El, count: u64) -> Drip needs { Web } {
+    let (canvas, gl) = canvas_in(host, "drip", false, true)
+    if !gl.is() { return Drip {} }
+    let d = Drip {
+        canvas, gl, count, melt: Program.new(gl, STROKES, MELT), light: Program.new(gl, swap(WHOLE, "at * 2. - 1.", "vec2(at.x, 1. - at.y) * 2. - 1."), LIGHT),
+        buffer: Web.create_buffer(gl).keep(), shades: Web.create_buffer(gl).keep(), many: Web.create_array(gl).keep(), whole: Web.create_array(gl).keep(), texture: Web.create_texture(gl).keep(), target: Web.create_framebuffer(gl).keep(),
+        blocks: zeros(count * BLOCK), film: zeros(count * NODES), sway: zeros(count * NODES), rate: zeros(count * NODES), drips: zeros(DRIPS * DRIP), drops: zeros(DROPS * DROP), out: zeros(OUT * STROKE), tints: zeros(OUT * 3),
+        links: zeros(LINKS * NODE), threaded: zeros(LINKS * STROKE), deep: zeros(GROUND_PIECES), billow: zeros(GROUND_PIECES), ripple: zeros(GROUND_PIECES), pooled: zeros(GROUND_PIECES * STROKE),
+    }
+    Web.bind_array(gl, d.many)
+    rows_in(gl, d.buffer, 0, [3, 3])
+    rows_in(gl, d.shades, 2, [3])
+    d
+}
+pub fn Drip.on(d: Drip) -> bool { d.gl.is() }
+
+/// Fits the canvas to the blocks.
+pub fn Drip.size(mut d: Drip, w: f64, h: f64) needs { Web } {
+    let ratio = min(d.most, max(1.0, Web.pixel_ratio(WORLD)))
+    if !d.on() || d.w == w && d.h == h && d.ratio == ratio && d.box_w > 0.0 { return }
+    d.w = w
+    d.h = h
+    d.box_w = std.f64.round(w + LEFT * 2.0)
+    d.box_h = std.f64.round(h + ABOVE + FOOT)
+    d.ratio = spread_out(d.canvas, -LEFT, -ABOVE, d.box_w, d.box_h, d.most)
+    fine_picture(d.gl, d.texture, d.target, d.box_w, d.box_h)
+}
+/// Forgets the page's strokes, to be told new ones.
+pub fn Drip.fresh(mut d: Drip) { d.more.clear(); d.hues.clear() }
+pub fn Drip.also(mut d: Drip, stroke: [f32], hue: [f64; 3]) { for k in 0..STROKE { d.more.push(stroke[k]) }; d.hues.push(hue) }
+/// Tells where a block is now, and how fast it goes.
+pub fn Drip.place(mut d: Drip, i: u64, at: Box, u: f64 = 0.0, v: f64 = 0.0) {
+    let row = [at.x, at.y, at.w, at.h, u, v, (i * NODES).to_f64(), NODES.to_f64(), ROUND, SIDE]
+    for k in 0..BLOCK { d.blocks[i * BLOCK + k] = row[k].to_f32() }
+}
+priv fn Drip.block(d: Drip, i: u64) -> Box { let b = i * BLOCK; Box { x: d.blocks[b].to_f64(), y: d.blocks[b + 1].to_f64(), w: d.blocks[b + 2].to_f64(), h: d.blocks[b + 3].to_f64() } }
+
+/// Some blood that is there from the start, `amount` 0 to 1, in puddles of its own.
+pub fn Drip.spill(mut d: Drip, amount: f64) needs { Web } {
+    let (a, b) = (any(0.0, 7.0), any(0.0, 7.0))
+    for i in 2..GROUND_PIECES - 2 { let n = i.to_f64(); d.deep[i] = max(d.deep[i].to_f64(), max(0.0, std.f64.sin(n * 0.06 + a) + 0.7 * std.f64.sin(n * 0.153 + b) - 1.35 + amount) * 14.0).to_f32() }
+}
+
+const ARC: f64 = ROUND * 3.14159265 / 2.0
+/// Where on the film of a block so wide something is, and back.
+priv fn along(part: f64, w: f64) -> f64 { clamp(part * (2.0 * (SIDE + ARC) + w - 2.0 * ROUND) - SIDE - ARC + ROUND, 0.0, w) }
+pub fn part_at(x: f64, w: f64) -> f64 { let flat = w - 2.0 * ROUND; (SIDE + ARC + clamp(x - ROUND, 0.0, flat)) / (2.0 * (SIDE + ARC) + flat) }
+
+/// Lets blood run over the upper edge of a block, from `from` (0 to 1) both ways.
+pub fn Drip.pour(mut d: Drip, i: u64, amount: f64, from: f64, time: f64, wait: f64 = 0.0) needs { Web } {
+    // It never lies evenly: broad stretches are thick, and between them the edge stays dry.
+    let (a, b) = (any(0.0, 7.0), any(0.0, 7.0))
+    let want: Vec<f64> = []
+    for n in 0..NODES {
+        let s = n.to_f64() / NODES.to_f64()
+        let patch = 0.42 + 0.5 * std.f64.sin(s * 15.0 + a) + 0.33 * std.f64.sin(s * 37.0 + b)
+        let corner = max(0.0, 1.0 - std.num.min(n, NODES - 1 - n).to_f64() / 9.0) * 0.7
+        want.push(clamp(patch + corner, 0.0, 1.25) * 7.5 * amount)
+    }
+    d.pours.push(Pour { i, want, from, age: -wait, time })
+}
+
+/// New drips along a block. `busy` says where words and pictures are: from, to and how far below the upper edge.
+pub fn Drip.hang(mut d: Drip, i: u64, amount: f64, w: f64, h: f64, busy: [(f64, f64, f64)]) needs { Web } {
+    let x = any(20.0, 40.0)
+    while x < w - 18.0 {
+        let room = min(free_at(busy, x, h) - 9.0, 44.0 * any(0.35, 1.0))
+        if room > 6.0 { d.add(i, part_at(x, w), room, false) }
+        x += any(15.0, 62.0) / max(0.45, amount)
+    }
+    // Down a side one runs now and then, and only some reach the lower edge and fall.
+    for end in [0.0f64, 1.0] {
+        let far = any(0.3, 1.25)
+        if any(0.0, 1.0) < 0.3 + amount * 0.35 { d.add(i, end, (h - ROUND - SIDE) * min(1.0, far) + 2.0, far >= 1.0) }
+    }
+}
+/// How many pixels below the upper edge are free at a place.
+pub fn free_at(busy: [(f64, f64, f64)], x: f64, h: f64) -> f64 { let least = h; for b in busy { if x > b.0 && x < b.1 { least = min(least, b.2) } }; least }
+
+priv fn Drip.add(mut d: Drip, i: u64, part: f64, room: f64, falls: bool, long: f64 = 0.0, r: f64 = 1.4) needs { Web } {
+    let row = [i.to_f64(), part, long, 0.0, r, room, if falls { 1.0 } else { 0.0 }, 0.0, 0.0, any(0.0, 1.0), 1.0]
+    for n in 0..DRIPS { if d.drips[n * DRIP + 4] <= 0.0 { for k in 0..DRIP { d.drips[n * DRIP + k] = row[k].to_f32() }; return } }
+}
+/// A drip on one side of a block runs all the way down, and drops from there.
+pub fn Drip.fall(mut d: Drip, i: u64) needs { Web } {
+    let (end, long) = (if any(0.0, 1.0) < 0.5 { 0.0f64 } else { 1.0 }, d.block(i).h - ROUND - SIDE + 2.0)
+    for n in 0..DRIPS { let k = n * DRIP; if d.drips[k + 4] > 0.0 && d.drips[k].to_f64() == i.to_f64() && d.drips[k + 1].to_f64() == end { d.drips[k + 5] = long.to_f32(); d.drips[k + 6] = 1.0; return } }
+    d.add(i, end, long, true)
+}
+/// The drips on the face of a block let go; with `all` those on its sides too.
+pub fn Drip.loosen(mut d: Drip, i: u64, all: bool) needs { Web } {
+    if !d.on() { return }
+    let b = d.block(i)
+    for n in 0..DRIPS {
+        let k = n * DRIP
+        if d.drips[k].to_f64() != i.to_f64() || d.drips[k + 4] <= 0.0 || !all && d.drips[k + 6] != 0.0 { continue }
+        let (long, r) = (d.drips[k + 2].to_f64(), d.drips[k + 4].to_f64())
+        if long > 9.0 { d.drop(b.x + along(d.drips[k + 1].to_f64(), b.w) + d.drips[k + 7].to_f64(), b.y + long + 4.0, any(-12.0, 12.0), 40.0, r) }
+        d.drips[k + 4] = 0.0
+    }
+}
+pub fn Drip.drop(mut d: Drip, x: f64, y: f64, u: f64, v: f64, r: f64) { let _ = liquid.release(mut d.drops, x.to_f32(), y.to_f32(), u.to_f32(), v.to_f32(), r.to_f32()) }
+
+// Pulling
+
+/// What a hand at a place can take hold of: a drip, or the blood on an upper edge.
+pub fn Drip.near(d: Drip, x: f64, y: f64) -> Option<Hold> {
+    if !d.on() { return .None }
+    let (found, least): (Option<Hold>, f64) = (.None, 8.0)
+    for n in 0..DRIPS {
+        let k = n * DRIP
+        if d.drips[k + 4] <= 0.0 || d.drips[k + 2] < 5.0 { continue }
+        let (i, part) = (d.drips[k].to_u32().to_u64(), d.drips[k + 1].to_f64())
+        let b = d.block(i)
+        let off = std.f64.abs(b.x + along(part, b.w) + d.drips[k + 7].to_f64() - x)
+        if part > 0.02 && part < 0.98 && y > b.y - 6.0 && y < b.y + d.drips[k + 2].to_f64() + 10.0 && off < least { least = off; found = .Some(Hold { i, part, drip: .Some(k) }) }
+    }
+    if found is .Some(_) { return found }
+    for i in 0..d.count {
+        let b = d.block(i)
+        if x < b.x + 14.0 || x > b.x + b.w - 14.0 || y < b.y - 10.0 || y > b.y + 5.0 { continue }
+        let part = part_at(x - b.x, b.w)
+        if d.film[i * NODES + std.f64.round(part * (NODES - 1).to_f64()).to_u64()] > 1.6 { return .Some(Hold { i, part }) }
+    }
+    .None
+}
+/// Takes hold of what `near` found.
+pub fn Drip.pull(mut d: Drip, hold: Hold, x: f64, y: f64) {
+    let (long, room, blood): (f64, f64, f64) = (3.0, 12.0, 420.0)
+    if hold.drip is .Some(k) {
+        long = d.drips[k + 2].to_f64()
+        room = d.drips[k + 5].to_f64()
+        blood += long * 3.0 + std.f64.pow(d.drips[k + 4].to_f64(), 2.0) * 3.0
+        d.drips[k + 4] = 0.0
+    }
+    let at = std.f64.round(hold.part * (NODES - 1).to_f64()).to_i64()
+    for n in std.num.max(0, at - 3)..=std.num.min(NODES.to_i64() - 1, at + 3) { d.film[hold.i * NODES + n.to_u64()] *= 0.75 }
+    let t = Thread { i: hold.i, part: hold.part, room, x, y, count: LINKS, held: true }
+    d.thread = .Some(t)
+    let (rx, ry) = d.root_of(t)
+    for n in 0..LINKS { let row = [rx, ry + long * n.to_f64() / (LINKS - 1).to_f64(), 0.0, 0.0, blood / (LINKS - 1).to_f64()]; for k in 0..NODE { d.links[n * NODE + k] = row[k].to_f32() } }
+}
+priv fn Drip.root_of(d: Drip, t: Thread) -> (f64, f64) { let b = d.block(t.i); (b.x + along(t.part, b.w), b.y) }
+pub fn Drip.tug(mut d: Drip, x: f64, y: f64) { if d.thread is .Some(t) && t.held { let u = t; u.x = x; u.y = y; d.thread = .Some(u) } }
+pub fn Drip.let_go(mut d: Drip) { if d.thread is .Some(t) { let u = t; u.held = false; d.thread = .Some(u) } }
+
+/// The thread goes on by `dt`. When it is back at the edge, a drip hangs there again.
+priv fn Drip.spin(mut d: Drip, dt: f64) -> bool needs { Web } {
+    let .Some(was) = d.thread else { return false }
+    let (t, (rx, ry), lively, left) = (was, d.root_of(was), 0.0f64, dt)
+    while left > 0.0002 {
+        let set = [n.to_f32() for n in [min(left, 1.0 / 240.0), rx, ry, t.x, t.y, if t.held { 1.0 } else { 0.0 }, t.count.to_f64(), 0.0]]
+        t.strokes = liquid.run_thread(mut d.links, mut d.drops, mut d.threaded, mut set).to_u64()
+        lively = set[7].to_f64()
+        let count = set[6].to_u32().to_u64()
+        if count < t.count { t.count = count; t.held = false; d.shake(t.i, 0.9, t.part) }
+        left -= 1.0 / 240.0
+    }
+    if !t.held { t.free += dt }
+    d.thread = .Some(t)
+    if t.held { return true }
+    let end = (t.count - 1) * NODE
+    let long = std.f64.hypot(d.links[end].to_f64() - rx, d.links[end + 1].to_f64() - ry)
+    if t.count > 2 && (t.free < 0.5 || t.free < 2.4 && (lively > 40.0 || long > 34.0)) { return true }
+    d.thread = .None
+    d.add(t.i, t.part, max(t.room, min(long, 34.0)), false, min(long, 34.0), 2.6)
+    d.shake(t.i, 0.3, t.part)
+    true
+}
+
+/// The puddles go on by `dt`. Answers how lively they are.
+priv fn Drip.settle(mut d: Drip, dt: f64, hand: Hand) -> f64 {
+    if d.ground < 0.0 { return 0.0 }
+    let (lively, left) = (0.0f64, dt)
+    while left > 0.0005 {
+        let set = [n.to_f32() for n in [min(left, 1.0 / 60.0), hand.x, hand.y, hand.u, hand.v, if hand.on { 1.0 } else { 0.0 }, 0.0, d.ground, d.w / GROUND_PIECES.to_f64(), 19.0, d.quaking, 0.0]]
+        d.quaking = 0.0
+        d.puddles = liquid.run_puddle(mut d.deep, mut d.billow, mut d.ripple, mut d.drops, mut d.pooled, mut set).to_u64()
+        lively = set[11].to_f64()
+        left -= 1.0 / 60.0
+    }
+    lively
+}
+
+/// Something hit the block: its film trembles, and with `force` some of it flies off.
+pub fn Drip.shake(mut d: Drip, i: u64, force: f64, at: f64 = -1.0) needs { Web } {
+    if !d.on() { return }
+    let b = d.block(i)
+    for n in 0..NODES {
+        let (s, k) = (n.to_f64() / NODES.to_f64(), i * NODES + n)
+        let near = if at < 0.0 { 1.0 } else { std.f64.exp(-std.f64.pow((s - at) * 9.0, 2.0)) }
+        d.rate[k] += (std.f64.sin(n.to_f64() * 0.55) * 9.0 * force * near).to_f32()
+        if force > 0.8 && d.film[k] > 2.0 && any(0.0, 1.0) < 0.09 * force * near {
+            d.film[k] *= 0.75
+            d.drop(b.x + s * b.w, b.y - 5.0, any(-150.0, 150.0), any(-340.0, -150.0) * force, any(0.9, 2.5))
+        }
+    }
+}
+/// Whether a drop is in the air.
+pub fn Drip.raining(d: Drip) -> bool { for n in 0..DROPS { if d.drops[n * DROP + 4] > 0.0 { return true } }; false }
+/// How much blood lies on a block, in the mean of its film.
+pub fn Drip.wet(d: Drip, i: u64) -> f64 { let sum: f32 = 0.0; for n in 0..NODES { sum += d.film[i * NODES + n] }; sum.to_f64() / NODES.to_f64() }
+
+/// Moves on by `dt` seconds. Answers whether anything still moves.
+pub fn Drip.step(mut d: Drip, dt: f64, hand: Hand) -> bool needs { Web } {
+    if !d.on() { return false }
+    let pours = std.mem.take(mut d.pours)
+    for p in move pours {
+        p.age += dt
+        if p.age > 0.0 { for n in 0..NODES {
+            if std.f64.abs(n.to_f64() / NODES.to_f64() - p.from) / max(p.from, 1.0 - p.from) > p.age / p.time * 1.15 { continue }
+            let (k, more) = (p.i * NODES + n, min(p.want[n], dt / 0.35 * 6.0 * max(0.2, p.want[n] / 6.0)))
+            p.want[n] -= more
+            d.film[k] = min(8.0, d.film[k].to_f64() + more).to_f32()
+        } }
+        if p.age < p.time + 0.6 { d.pours.push(move p) }
+    }
+    let (left, lively) = (min(dt, 0.05), 0.0f64)
+    while left > 0.0005 {
+        let set = [n.to_f32() for n in [min(left, 1.0 / 60.0), hand.x, hand.y, hand.u, hand.v, if hand.on { 1.0 } else { 0.0 }, d.h + FOOT, d.above.to_f64()]]
+        d.strokes = liquid.run_drip(d.blocks, mut d.film, mut d.sway, mut d.rate, mut d.drips, mut d.drops, mut d.out, mut set).to_u64()
+        lively = set[7].to_f64()
+        left -= 1.0 / 60.0
+    }
+    let pulled = d.spin(min(dt, 0.05))
+    let waves = d.settle(min(dt, 0.05), hand)
+    lively > 0.6 || d.pours.len() > 0 || pulled || waves > 1.5
+}
+
+priv fn Drip.put(mut d: Drip, n: u64, stroke: [f32], tint: [f64; 3]) -> u64 {
+    if n >= OUT { return n }
+    for k in 0..STROKE { d.out[n * STROKE + k] = stroke[k] }
+    for k in 0..3 { d.tints[n * 3 + k] = tint[k].to_f32() }
+    n + 1
+}
+pub fn Drip.draw(mut d: Drip, red: [f64; 3]) needs { Web } {
+    if !d.on() || d.box_w == 0.0 { return }
+    let (gl, usual) = (d.gl, [red[k] + (DRIED[k] - red[k]) * d.dry for k in 0..3])
+    let tint: [f64; 3] = [usual[0], usual[1], usual[2]]
+    let n = std.num.min(d.strokes, OUT - 40)
+    for i in 0..n { for k in 0..3 { d.tints[i * 3 + k] = tint[k].to_f32() } }
+    let tubes = std.mem.take(mut d.tubes)
+    for t in tubes { if t.show > 0.02 { let r = t.r * t.show; n = d.put(n, [t.x.to_f32() + t.r.to_f32(), t.y.to_f32(), r.to_f32(), (t.x + t.r + max(0.0, t.w - 2.0 * t.r) * t.share).to_f32(), t.y.to_f32(), r.to_f32()], t.tint ?? red) } }
+    let threads = if d.thread is .Some(t) { t.strokes } else { 0 }
+    let own: Vec<f32> = []
+    if d.ground >= 0.0 { for x in d.pooled[0..d.puddles * STROKE] { own.push(x) } }
+    for x in d.threaded[0..threads * STROKE] { own.push(x) }
+    for i in 0..own.len() / STROKE { n = d.put(n, own[i * STROKE..(i + 1) * STROKE], tint) }
+    for i in 0..d.hues.len() { let row = [d.more[i * STROKE + k] for k in 0..STROKE]; n = d.put(n, row, d.hues[i]) }
+    Web.bind_framebuffer(gl, TARGET, d.target)
+    Web.viewport(gl, 0.0, 0.0, d.box_w, d.box_h)
+    Web.clear_color(gl, 0.0, 0.0, 0.0, 0.0)
+    Web.clear(gl, COLOR)
+    Web.enable(gl, BLEND)
+    Web.blend_function(gl, 1, 1)
+    Web.use_program(gl, d.melt.made)
+    d.melt.two("box", d.box_w, d.box_h)
+    d.melt.two("from", LEFT, ABOVE)
+    Web.bind_array(gl, d.many)
+    Web.bind_buffer(gl, NUMBERS, d.buffer)
+    Web.buffer_data(gl, NUMBERS, d.out[0..n * STROKE], 0x88e0)
+    Web.bind_buffer(gl, NUMBERS, d.shades)
+    Web.buffer_data(gl, NUMBERS, d.tints[0..n * 3], 0x88e0)
+    Web.draw_instances(gl, STRIP, 0, 4, n.to_u32())
+    Web.bind_framebuffer(gl, TARGET, NONE)
+    Web.viewport(gl, 0.0, 0.0, std.f64.round(d.box_w * d.ratio), std.f64.round(d.box_h * d.ratio))
+    Web.clear(gl, COLOR)
+    Web.disable(gl, BLEND)
+    Web.use_program(gl, d.light.made)
+    Web.bind_texture(gl, PICTURE, d.texture)
+    d.light.two("box", d.box_w, d.box_h)
+    d.light.one("dark", if dark() { 1.0 } else { 0.0 })
+    d.light.one("ratio", d.ratio)
+    d.light.one("dry", d.dry)
+    Web.bind_array(gl, d.whole)
+    Web.draw_arrays(gl, TRIANGLES, 0, 3)
+}

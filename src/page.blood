@@ -30,16 +30,11 @@ pub fn Template.parse(html: str) -> Template {
     t
 }
 
-priv fn boot_json(boot: [(str, str)]) -> str {
-    let out = "{"
-    for i in 0..boot.len() {
-        if i > 0 { out.push(",") }
-        out.push(std.json.encode(boot[i].0))
-        out.push(":")
-        out.push(boot[i].1)
-    }
-    out.push("}")
-    script_json(out)
+/// The answers as data in the page, each in an element that says which address it is of.
+priv fn boot_html(boot: [(str, str)]) -> str {
+    let out = ""
+    for b in boot { out.push("<script type=\"application/json\" data-of=\"${escape(b.0)}\">${script_json(b.1)}</script>") }
+    out
 }
 
 /// The finished page. `origin` is the site's own address, such as `https://example.com`.
@@ -52,7 +47,7 @@ pub fn Template.fill(t: Template, origin: str, page: Page) -> str {
             "url" => out.push(escape("$origin${page.path}")),
             "image" => out.push(escape("$origin${page.image}")),
             "chart" => out.push(page.chart),
-            "boot" => out.push(boot_json(page.boot)),
+            "boot" => out.push(boot_html(page.boot)),
             _ => {}
         }
         out.push(t.texts[i + 1])

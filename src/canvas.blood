@@ -163,7 +163,7 @@ pub fn png_of(width: u64, height: u64, pixels: [u8], palette: [u8]) -> Vec<u8> {
         rows.push(0)
         rows.push_bytes(pixels[row * width..(row + 1) * width])
     }
-    put_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 1))
+    put_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 5))
     put_chunk(mut out, "IEND", [])
     out
 }

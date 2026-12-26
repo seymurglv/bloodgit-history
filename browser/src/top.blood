@@ -1,0 +1,292 @@
+/// The ranking of all repositories: its first places as a curtain of blood, the others as a list, and all of it at the end of
+/// any month there was.
+namespace browser
+
+priv const RANKINGS: [(str, str, str, str, str); 5] = [("stars", "All time", "by=stars", "All stars.", "All time"), ("week", "7 days", "by=gained&days=7", "Stars gained", "This week"),
+    ("month", "30 days", "by=gained&days=30", "Stars gained", "This month"), ("year", "Year", "by=gained&days=365", "Stars gained", "This year"), ("day", "Best day", "by=day", "The most stars in one day.", "Best days")]
+priv const STRAND: u64 = 11 // numbers of a strand and strokes to draw it, as in `liquid`
+priv const JOINTS: u64 = 13
+priv const SEATS: u64 = 32 // strands that leave keep theirs until they are gone
+priv const GUTTER: f64 = 34.0 // on the right, for the numbers of the scale
+priv const DIM: [f64; 3] = [0.2, 0.02, 0.05]
+
+// Time, which one can drag
+
+/// The ends of months, and where in them the page is. It runs through all of them in `seconds`.
+pub struct Reel { on: bool = false, days: Vec<f64> = [], at: f64 = 0.0, last: f64 = 0.0, seconds: f64 = 28.0, running: bool = false, range: El = NONE }
+
+/// Puts it into a bar at the foot of the window. `day` is where it begins, `0` for the last day.
+pub fn App.reel_begin(mut app: App, days: [f64], seconds: f64, at: str) needs { Web } {
+    app.dock = Dock.new(NONE, [("play", "play", "Play")], "<label class='time'><span class='unseen'>Month</span><input type='range' min='0' max='${days.len() - 1}' step='any'></label>")
+    app.dock.show("play", !still())
+    let last = (days.len() - 1).to_f64()
+    app.on.reel = Reel { on: true, days: [d for d in days], last, at: last, seconds, range: app.dock.bar.one("input").keep() }
+    if day_from("$at-01") is .Some(first) {
+        let end = day_in(year_of(first), bloodgit.date_of(first).month.to_u64().to_i64()).to_f64() - 1.0
+        for i in 0..days.len() { if days[i] >= end { app.on.reel.at = i.to_f64(); break } }
+    }
+}
+pub fn Reel.now(r: Reel) -> bool { r.at >= r.last }
+pub fn Reel.day(r: Reel) -> i64 { std.f64.round(r.day_at(r.at)).to_i64() }
+pub fn Reel.day_at(r: Reel, at: f64) -> f64 { let i = std.num.min(at.to_u64(), r.days.len() - 1); mix(r.days[i], r.days[std.num.min(i + 1, r.days.len() - 1)], at - i.to_f64()) }
+
+pub fn App.reel_to(mut app: App, at: f64) needs { Web } {
+    app.on.reel.at = clamp(at, 0.0, app.on.reel.last)
+    let (r, day): (view Reel, i64) = (app.on.reel, app.on.reel.day())
+    Web.set_value(r.range, fix(r.at, 3))
+    r.range.css("--done", "${fix(r.at / r.last * 100.0, 2)}%")
+    r.range.set("aria-valuetext", day_long(day))
+    if !r.running { app.keep([("at", when(!app.on.reel.now(), day_iso(day)[0..7].clone()))]) }
+    if app.on.map.on { app.on.map.stale = true } else { app.top_lay() }
+}
+pub fn App.reel_run(mut app: App, on: bool) needs { Web } {
+    if !app.on.reel.on || on == app.on.reel.running { return }
+    app.on.reel.running = on
+    app.played(on)
+    let at = app.on.reel.at
+    if on { if app.on.reel.now() { app.reel_to(0.0) } } else { app.reel_to(std.f64.round(at)) } // between two month ends the totals are a guess, so it comes to rest on one
+}
+pub fn App.reel_tick(mut app: App, dt: f64) needs { Web } {
+    let r: view Reel = app.on.reel
+    let to = r.at + dt * r.last / r.seconds
+    app.reel_to(to)
+    if app.on.reel.now() { app.reel_run(false) }
+}
+/// Somebody drags the time, or lets it go.
+pub fn App.ranged(mut app: App, at: El, done: bool) needs { Web } {
+    let to = number(at.value())
+    if app.race.on { if !done { app.race_drag(to) }; return }
+    app.on.reel.running = false
+    app.played(false)
+    app.reel_to(if done { std.f64.round(to) } else { to })
+}
+pub fn App.range_key(mut app: App, at: El, key: str) -> bool needs { Web } {
+    let way: f64 = match key { "ArrowLeft" => -1.0, "ArrowDown" => -1.0, "ArrowRight" => 1.0, "ArrowUp" => 1.0, "PageDown" => -12.0, "PageUp" => 12.0, _ => 0.0 }
+    if way == 0.0 || !app.on.reel.on { return false }
+    app.reel_run(false)
+    app.reel_to(std.f64.round(app.on.reel.at) + way)
+    true
+}
+
+// The page
+
+pub struct Top { on: bool = false, by: str = "stars", tongue: str = "", eras: Vec<Era> = [], past: bool = false }
+
+/// The field that keeps to one language, with how many repositories each has.
+pub fn App.chooser(mut app: App) -> str needs { Web } fails { Stop } {
+    let list = [(text(part(l, "language")), number(part(l, "repos"))) for l in items(part(app.maybe("languages")?, "items"))]
+    let wanted = app.asks("language")
+    app.on.top.tongue = if list.any({ l => l.0 == wanted }) { wanted } else { "" }
+    let chosen = app.on.top.tongue.clone()
+    when(list.len() > 1, "<label class='choose${when(chosen != "", " on")}'><span aria-hidden='true'>${if chosen != "" { esc(chosen) } else { "All languages" }}</span><select aria-label='Language'><option value=''>All languages</option>${each(list, { _, l => "<option value='${esc(l.0)}'${when(l.0 == chosen, " selected")}>${esc(l.0)} (${num(l.1)})</option>" })}</select></label>")
+}
+/// Another language was chosen.
+pub fn App.tongue(mut app: App, at: El) needs { Web } {
+    let chosen = at.value()
+    at.up(".choose").one("span").text(if chosen != "" { chosen } else { "All languages" })
+    at.up(".choose").mark("on", chosen != "")
+    app.on.top.tongue = chosen.clone()
+    app.keep([("language", chosen)])
+    if app.on.map.on { app.map_choose() } else { app.turn_ranking() }
+}
+priv fn App.ranking(app: App) -> (str, str, str, str, str) { for r in RANKINGS { if r.0 == app.on.top.by { return r.clone() } }; RANKINGS[0].clone() }
+priv fn App.top_path(app: App) -> str needs { Web } { "top?${app.ranking().2}${when(app.on.top.tongue != "", "&language=${encoded(app.on.top.tongue)}")}" }
+
+pub fn App.top(mut app: App) needs { Web } fails { Stop } {
+    if !app.main.one(".waiting").is() { app.waiting("Counting") }
+    for r in RANKINGS { if r.0 == app.asks("by") { app.on.top.by = r.0.clone() } }
+    let chooser = app.chooser()?
+    let (first, history) = (app.need(app.top_path())?, app.maybe("eras?most=10")?)
+    app.source(day(part(first, "as_of")))
+    let (days, tabs) = ([day(d).to_f64() for d in items(part(history, "days"))], [(r.0.clone(), r.1.clone()) for r in RANKINGS])
+    app.on.vigil.end()
+    app.on.vigil = Vigil {}
+    app.main.html("<div class='page plain top-page'><div class='reading'><div><h1 class='figure'>Today</h1><p class='note'></p></div><div class='sieve'>$chooser${slip("by", "Ranking", tabs, app.on.top.by)}</div></div><div data-curtain></div><ol class='ranks' data-list></ol><p class='under' data-from></p></div>")
+    let host = app.main.one("[data-curtain]")
+    app.on.curtain = Curtain.new(host)
+    app.on.top.eras = eras_of(part(history, "repos"))
+    app.on.top.on = true
+    if app.on.top.eras.len() > 0 { app.reel_begin(days, 28.0, app.asks("at")) }
+    app.slab_begin(host, 0.75, [])
+    app.on.curtain.wet = app.on.slab.drip.on()
+    app.on.slab.own = zeros(SEATS * STRAND)
+    app.on.slab.out = zeros(SEATS * JOINTS * 6)
+    host.mark("bled", app.on.curtain.wet)
+    app.on.top.past = true
+    if app.on.reel.on { let at = app.on.reel.at; app.reel_to(at) } else { app.top_lay() }
+    app.glides()
+}
+pub fn App.rank(mut app: App, by: str) needs { Web } { app.on.top.by = by.clone(); app.turn_ranking() }
+priv fn App.turn_ranking(mut app: App) needs { Web } {
+    app.on.reel.running = false
+    app.played(false)
+    app.on.reel.at = app.on.reel.last
+    app.keep([("by", when(app.on.top.by != "stars", app.on.top.by)), ("at", "")])
+    app.main.one("[data-list]").set("aria-busy", "true")
+    app.on.top.past = true
+    app.begin(Job { task: .List })
+}
+pub fn App.list(mut app: App) needs { Web } fails { Stop } {
+    let _ = app.need(app.top_path())?
+    if app.on.reel.on { let at = app.on.reel.at; app.reel_to(at) } else { app.top_lay() }
+}
+/// The first places hang from the curtain, the list goes on from there.
+pub fn App.top_lay(mut app: App) needs { Web } {
+    if !app.on.top.on { return }
+    let (_, _, _, about, name) = app.ranking()
+    let (by, travels, figure, note) = (app.on.top.by.clone(), app.on.top.by == "stars" && app.on.top.tongue == "" && app.on.reel.on, app.main.one(".figure"), app.main.one(".reading .note"))
+    if travels {
+        let at = app.on.reel.at
+        let order = [(e.repo.clone(), std.f64.round(e.at(at))) for e in app.on.top.eras if e.at(at) >= 1.0]
+        order = [order[i].clone() for i in ranked([o.1 for o in order])]
+        order.truncate(10)
+        slide(figure, figure.words(), if app.on.reel.now() { "Today" } else { month_long(app.on.reel.day()) }, false)
+        note.text(if order.len() > 0 { "${order[0].0} leads with ${num(order[0].1)} stars" } else { "" })
+        app.on.curtain.set(mut app.on.slab, [Item { repo: o.0.clone(), value: o.1 } for o in order])
+    }
+    let past = travels && !app.on.reel.now()
+    if past && app.on.top.past { return }
+    app.on.top.past = past
+    let list = app.main.one("[data-list]")
+    list.flag("hidden", past)
+    list.mark("dated", by == "day")
+    list.flag("aria-busy", false)
+    app.dock.host.mark("away", !travels)
+    let answer: str = try { app.need(app.top_path())? } catch { Stop.Wait => return, Stop.Trouble { .. } => return }
+    let rows = rows_of(part(answer, "items"))
+    let skip = fits(Web.client_width(app.main.one("[data-curtain]")))
+    if !past { list.html(each(rows, { i, r => {
+        let (owner, short) = halves(esc(r.repo))
+        when(i >= skip, "<li style='--i:${std.num.min(i - std.num.min(i, skip), 24)}'><span class='place'>${i + 1}</span><a href='/${esc(r.repo)}'><b>$short</b><span>${if r.description != "" { esc(r.description) } else { owner }}</span></a><span class='tongue'>${esc(r.language)}</span><span class='wet-bar' aria-hidden='true'><i style='width:${fix(r.value / max(1.0, rows[0].value) * 100.0, 2)}%'></i></span><span class='gain'>${num(r.value)}</span>${when(by == "day", "<span class='tongue'>${day_long(r.day)}</span>")}</li>")
+    } })) }
+    if !travels {
+        figure.text(name)
+        let (from, to) = (day(part(part(answer, "period"), "from")), day(part(part(answer, "period"), "to")))
+        note.text(if to > 0 { "$about from ${days_of(from, to)}" } else { about })
+        app.on.curtain.set(mut app.on.slab, [Item { repo: r.repo.clone(), value: r.value, note: when(by == "day", day_long(r.day)) } for r in rows])
+    }
+    let tongue = app.on.top.tongue.clone()
+    app.main.one("[data-from]").text("Among the ${num(number(part(answer, "tracked")))} ${when(tongue != "", "$tongue ")}repositories tracked here, not all of GitHub.${when(travels, " What was big once and is gone today is missing.")}")
+}
+/// Its stars at a moment between two months.
+pub fn Era.at(e: Era, at: f64) -> f64 {
+    let own = at - e.from.to_f64()
+    if own < 0.0 || e.stars.is_empty() { return 0.0 }
+    let i = std.num.min(own.to_u64(), e.stars.len() - 1)
+    mix(e.stars[i], e.stars[std.num.min(i + 1, e.stars.len() - 1)], min(1.0, own - i.to_f64()))
+}
+
+// The curtain: the longer a strand, the bigger its number. When the numbers change, strands run down, are drawn up, and
+// change places.
+
+pub struct Item { repo: str, value: f64, note: str = "" }
+priv struct Strand { item: Item, el: El, slot: u64, rank: u64, x: f64 = -1.0, goal: f64 = 0.0, long: f64 = 0.0, want: f64 = 0.0, bead: f64 = 4.0, lean: f64 = 0.0, heat: f64 = 0.0, lit: bool = false, last: bool = false }
+pub struct Curtain { on: bool = false, wet: bool = false, host: El = NONE, levels: El = NONE, list: El = NONE, rows: Vec<Strand> = [], items: Vec<Item> = [], w: f64 = 0.0, h: f64 = 0.0, column: f64 = 0.0 }
+
+/// How many strands there is room for.
+priv fn fits(w: f64) -> u64 { if w < 340.0 { 4 } else if w < 520.0 { 5 } else if w < 900.0 { 8 } else { 10 } }
+priv fn Curtain.new(host: El) -> Curtain needs { Web } {
+    host.mark("curtain", true)
+    host.html("<div class='levels' aria-hidden='true'></div><ol></ol>")
+    Curtain { on: true, host: host.keep(), levels: host.one("div").keep(), list: host.one("ol").keep() }
+}
+/// Hangs up these, the biggest first.
+priv fn Curtain.set(mut c: Curtain, mut s: Slab, move items: Vec<Item>) needs { Web } { c.items = move items; c.lay(mut s, false) }
+pub fn Curtain.fit(mut c: Curtain, mut s: Slab) needs { Web } { if c.on && (Web.client_width(c.host) != c.w || Web.client_height(c.host) != c.h) { c.lay(mut s, true) } }
+priv fn Curtain.lay(mut c: Curtain, mut s: Slab, now: bool) needs { Web } {
+    c.w = Web.client_width(c.host)
+    c.h = Web.client_height(c.host)
+    if c.items.is_empty() || c.w == 0.0 { return }
+    let most = fits(c.w)
+    let (column, lead, down) = ((c.w - 24.0 - GUTTER) / most.to_f64(), max(1.0, c.items[0].value), c.h - 110.0)
+    c.column = column
+    c.host.css("--column", px(column))
+    // Drips of the edge hang only between the strands.
+    s.busy = [(12.0 + column * (i.to_f64() + 0.23), 12.0 + column * (i.to_f64() + 0.77), 0.0) for i in 0..most]
+    for r in mut c.rows { if !r.last { r.last = true; r.want = 0.0; r.lit = false } }
+    for rank in 0..std.num.min(most, c.items.len()) {
+        let (repo, value, note) = (c.items[rank].repo.clone(), c.items[rank].value, c.items[rank].note.clone())
+        let fresh = false
+        let i = if c.rows.find_index({ r => r.item.repo == repo }) is .Some(i) { i } else {
+            let slot: u64 = 0
+            while slot < SEATS - 1 && c.rows.any({ r => r.slot == slot }) { slot += 1 }
+            let el = c.list.add("li", "").keep()
+            el.html("<i aria-hidden='true'></i><a href='/${esc(repo)}'><b>${esc(short_name(repo))}</b><span></span><small></small></a>")
+            c.rows.push(Strand { item: Item { repo: repo.clone(), value: -1.0 }, el, slot, rank, heat: if rank == 0 { 1.0 } else { 0.0 } })
+            fresh = true
+            c.rows.len() - 1
+        }
+        let (el, share) = (c.rows[i].el, value / lead)
+        if !fresh && rank < c.rows[i].rank && c.wet && !now && c.rows[i].long >= 20.0 { // it passed another, and lets a drop go
+            s.drip.drop(c.rows[i].x, c.rows[i].long + c.rows[i].bead, 0.0, 60.0, max(3.0, c.rows[i].bead * 0.5))
+            s.drip.shake(0, 0.35)
+        }
+        c.rows[i].last = false
+        c.rows[i].rank = rank
+        c.rows[i].goal = 12.0 + column * (rank.to_f64() + 0.5)
+        c.rows[i].want = max(16.0, share * down)
+        c.rows[i].bead = min(column * 0.13, 12.0) * (0.62 + 0.38 * share)
+        c.rows[i].lit = rank == 0
+        if fresh || now { c.rows[i].x = c.rows[i].goal }
+        if fresh && c.wet { let at = c.rows[i].slot * STRAND; let row = [c.rows[i].goal, c.rows[i].goal, 0.0, 0.0, 0.0, 0.0, 2.0, 6.0, 0.0, 0.0, any(0.0, 1.0)]; for k in 0..STRAND { s.own[at + k] = row[k].to_f32() } }
+        if now && c.wet { s.own[c.rows[i].slot * STRAND] = c.rows[i].goal.to_f32() }
+        el.mark("leads", rank == 0)
+        el.mark("gone", false)
+        el.flag("inert", false)
+        el.css("order", "$rank")
+        if c.rows[i].item.value != value { c.rows[i].item.value = value; el.one("span").text(if value < 100_000.0 { num(value) } else { short(value) }); el.one("a").set("title", "$repo: ${num(value)}") }
+        if c.rows[i].item.note != note { el.one("small").text(note); c.rows[i].item.note = note }
+    }
+    for r in c.rows { if r.last { r.el.mark("gone", true); r.el.flag("inert", true); if !c.wet { Web.remove(r.el) } } }
+    if !c.wet { c.rows.retain { r => !r.last }; for i in 0..c.rows.len() { c.rows[i].x = c.rows[i].goal; c.rows[i].long = c.rows[i].want; c.put(i) } }
+    // Round numbers across the curtain.
+    let (step, power) = (0.0f64, 1.0f64)
+    while step == 0.0 { for m in [1.0f64, 2.0, 5.0] { if step == 0.0 && lead / (m * power) <= 4.5 { step = m * power } }; power *= 10.0 }
+    let old = c.levels.children()
+    for i in 0..std.num.max(old.len(), (lead / step).to_u64()) {
+        let at = (i + 1).to_f64() * step
+        if at > lead { Web.remove(old[i]); continue }
+        let el = if i < old.len() { old[i] } else { c.levels.add("span", "") }
+        if el.words() != short(at) { el.text(short(at)) }
+        el.go(0.0, at / lead * down)
+    }
+    s.stir()
+}
+/// The name hangs below the tip.
+priv fn Curtain.put(c: Curtain, i: u64) needs { Web } {
+    let r: view Strand = c.rows[i]
+    r.el.go(r.x + r.lean * 0.9 - c.column / 2.0, r.long + r.bead + 9.0)
+    if !c.wet { r.el.css("--long", px(r.long)) }
+}
+/// Takes what the program answered to the names, draws the strands, and tells where they should be.
+pub fn Curtain.move_on(mut c: Curtain, mut s: Slab, dt: f64) -> bool needs { Web } {
+    let (busy, hot, gone): (bool, [f64; 3], Vec<u64>) = (false, rgb(s.colors.red), [])
+    s.drip.fresh()
+    for i in 0..c.rows.len() {
+        let at = c.rows[i].slot * STRAND
+        s.own[at + 1] = c.rows[i].goal.to_f32()
+        s.own[at + 4] = c.rows[i].want.to_f32()
+        s.own[at + 7] = c.rows[i].bead.to_f32()
+        c.rows[i].x = s.own[at].to_f64()
+        c.rows[i].long = s.own[at + 3].to_f64()
+        c.rows[i].lean = s.own[at + 8].to_f64()
+        let goal: f64 = if c.rows[i].lit || c.rows[i].el.fits(":hover, :focus-within") { 1.0 } else { 0.0 }
+        if approach(mut c.rows[i].heat, goal, min(1.0, dt * 5.0), 0.01) { busy = true }
+        if c.rows[i].last && c.rows[i].long < 3.0 { for k in 0..STRAND { s.own[at + k] = 0.0 }; Web.remove(c.rows[i].el); gone.push(c.rows[i].slot); continue }
+        c.put(i)
+        if c.rows[i].long < 1.0 { continue }
+        let heat = c.rows[i].heat
+        let tint: [f64; 3] = [mix(mix(DIM[0], hot[0], 0.5), hot[0], heat), mix(mix(DIM[1], hot[1], 0.5), hot[1], heat), mix(mix(DIM[2], hot[2], 0.5), hot[2], heat)]
+        for k in c.rows[i].slot * JOINTS..(c.rows[i].slot + 1) * JOINTS { s.drip.also(s.out[k * 6..k * 6 + 6], tint) }
+    }
+    if gone.len() > 0 { c.rows.retain { r => !gone.contains(r.slot) } }
+    busy
+}
+/// Which strand a hand can take hold of there.
+pub fn Curtain.near(c: Curtain, x: f64, y: f64) -> Option<u64> {
+    for r in c.rows {
+        let deep = y / (r.long + 1.0)
+        if c.wet && !r.last && y >= 4.0 && y <= r.long + r.bead + 4.0 && std.f64.abs(x - r.x - r.lean * deep * deep) < max(9.0, r.bead) { return .Some(r.slot) }
+    }
+    .None
+}

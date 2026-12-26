@@ -1,0 +1,50 @@
+/// What can be read off the life of a repository.
+namespace browser
+
+/// How many days it has lived.
+pub fn Life.age(l: Life) -> f64 { l.sums.len().to_f64() }
+pub fn Life.from(l: Life) -> f64 { l.start.to_f64() }
+/// The day after its last one.
+pub fn Life.end(l: Life) -> i64 { l.start + l.sums.len().to_i64() }
+
+/// All stars at a moment of its life, which may be between two days.
+pub fn Life.at(l: Life, day: f64) -> f64 {
+    if day < 0.0 || l.sums.is_empty() { return 0.0 }
+    let i = std.num.min(day.to_u64(), l.sums.len() - 1)
+    let before = if i > 0 { l.sums[i - 1] } else { 0.0 }
+    mix(before, l.sums[i], min(1.0, day - i.to_f64()))
+}
+/// Stars a day around a moment, averaged over `days`.
+pub fn Life.pace(l: Life, day: f64, days: f64) -> f64 {
+    let (from, to) = (max(0.0, day - days / 2.0), min(l.age(), day + days / 2.0))
+    if to > from { (l.at(to) - l.at(from)) / (to - from) } else { 0.0 }
+}
+/// The stars of its last days.
+pub fn Life.lately(l: Life, days: f64) -> f64 { l.at(l.age()) - l.at(l.age() - days) }
+
+/// The best day of a jump.
+pub fn Life.peak(l: Life, jump: Jump) -> i64 {
+    let best = jump.from
+    for day in jump.from..=jump.to { if l.daily[(day - l.start).to_u64()] > l.daily[(best - l.start).to_u64()] { best = day } }
+    best
+}
+
+/// The first of what people on Hacker News said around it.
+pub fn Jump.talk(jump: Jump) -> str { if jump.posts.len() > 0 { jump.posts[0].title.clone() } else { "" } }
+
+/// Its whole life as the `d` of a path, `wide` by `high` with `edge` left free.
+pub fn Life.line(l: Life, wide: f64, base: f64, high: f64, count: u64) -> str {
+    let all = max(1.0, l.total)
+    "M${joined([ "${fix(i.to_f64() / count.to_f64() * wide, 1)} ${fix(base - l.sums[std.f64.round(i.to_f64() / count.to_f64() * (l.age() - 1.0)).to_u64()] / all * high, 1)}" for i in 0..count + 1], "L")}"
+}
+/// Its last days as a thin line.
+pub fn Life.spark(l: Life, last: f64) -> str {
+    let days = min(last, l.age())
+    let size = max(1.0, std.f64.ceil(days / 30.0))
+    let count = std.f64.ceil(days / size).to_u64()
+    let points = [l.at(l.age() - i.to_f64() * size) - l.at(max(l.age() - days, l.age() - (i + 1).to_f64() * size)) for i in 0..count]
+    points.reverse()
+    let top = max(1.0, most(points))
+    let line = [ "${fix(i.to_f64() / max(1.0, count.to_f64() - 1.0) * 88.0 + 1.0, 1)} ${fix(22.0 - points[i] / top * 20.0, 1)}" for i in 0..count]
+    "<svg class='spark' viewBox='0 0 90 24' aria-hidden='true'><path pathLength='1' d='M${joined(line, "L")}'/></svg>"
+}
