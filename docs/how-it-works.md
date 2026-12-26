@@ -39,6 +39,15 @@ The page arrives with its chart and its first answers inside, so it can be read 
 
 Every chart is drawn when it is asked for. The pictures with ink take 45 to 85 ms, so the server keeps the last 400 of them until their repository is read again. On one core of a 2.1 GHz Xeon, with 459 repositories in memory, the server drew 10,800 charts a second and used 16 MB.
 
+## Work on it
+
+```sh
+./scripts/ci.sh          # what CI runs: packages, check, lint, tests, build, what runs in the browser
+blood test -k jump       # some of the tests
+```
+
+The tests need no network: they talk to a made-up GitHub and to the site itself, without a socket.
+
 ## Which part is in which language
 
 GitHub doesn't know Blood yet, so its language bar leaves those files out and shares the bar among the rest. By lines, without tests and empty lines:

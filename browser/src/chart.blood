@@ -112,7 +112,6 @@ pub fn Chart.top(c: Chart) -> u64 {
     0
 }
 
-priv fn Chart.is_lead(c: Chart, i: u64) -> bool { i < c.count && i == c.top() }
 /// The color of a line at rest, as the stylesheet calls it.
 pub fn Chart.tone(c: Chart, name: str) -> str { for l in c.lines { if l.life.repo == name { return "var(--tone-${l.tone + 1})" } }; "var(--tone-1)" }
 pub fn Chart.name_of(c: Chart, repo: str) -> str { for i in 0..c.count { if c.lines[i].life.repo == repo { return c.names[i].clone() } }; repo.clone() }
