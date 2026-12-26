@@ -26,4 +26,4 @@ Without a token GitHub answers a browser 60 requests an hour, which is enough fo
 
 Two things need the server: a picture in a README that keeps itself up to date, and a link picture for a repository that isn't in `data/`.
 
-The two programs for the browser, `web/page.wasm` and `web/engine.wasm`, are tracked. After a change in Blood compile them again with `scripts/web.sh`, in about 15 seconds.
+The two programs for the browser, `web/page.wasm` and `web/engine.wasm`, are tracked. After a change in Blood compile them again with `scripts/web.sh`, in about 15 seconds. Apple's Clang cannot do it: on a Mac run `brew install llvm lld` first, and the compiler says how to use it.
